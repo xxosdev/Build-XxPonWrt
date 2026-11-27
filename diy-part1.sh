@@ -354,3 +354,56 @@ fi
 
 echo "=========================================="
 echo "🎉 diy-part1.sh 执行完毕"
+
+#!/bin/sh
+# =============================================================================
+# WiFi 硬件加速（Airoha WED）—— CI 侧注入段
+#
+# 用法：把本文件的内容整段追加到 Build-XxPonWrt/diy-part1.sh 末尾。
+#   位置要求：feeds install 之后、make defconfig 之前（现有 diy-part1 就是这个时机）。
+#
+# 开关：ADD_MT76_WED=true / false
+#   - workflow 的 env 里设，或 workflow_dispatch 输入
+#   - 上游把补丁合并后：改成 false，本段就彻底不生效，可以留着不用删
+#
+# 下线：三种方式任选
+#   1) ADD_MT76_WED=false          —— 最轻，代码不动
+#   2) 删掉 patches/wifi-wed.diff  —— 目录在但文件缺失时会硬报错，所以要先改开关
+#   3) 整段删除                     —— 最彻底
+#
+# 幂等：若补丁已在源码里（上游已合并），自动跳过，不会报错。
+# =============================================================================
+
+ADD_MT76_WED="${ADD_MT76_WED:-true}"
+
+if [ "${ADD_MT76_WED}" = "true" ]; then
+  WED_PATCH="${GITHUB_WORKSPACE}/patches/wifi-wed.diff"
+
+  if [ ! -f "$WED_PATCH" ]; then
+    echo "::error::ADD_MT76_WED=true 但找不到补丁：${WED_PATCH}"
+    exit 1
+  fi
+
+  echo "========================================"
+  echo "WiFi WED 补丁注入"
+  echo "  补丁: ${WED_PATCH}"
+  echo "  源码: $(git rev-parse --short HEAD 2>/dev/null || echo '?')"
+  echo "========================================"
+
+  if git apply --reverse --check "$WED_PATCH" >/dev/null 2>&1; then
+    # 反向能打 = 已经在源码里了（上游合并 / 重复执行）
+    echo "ℹ️  WED 补丁已存在于源码，跳过注入"
+  elif git apply --check "$WED_PATCH" >/dev/null 2>&1; then
+    git apply "$WED_PATCH"
+    echo "✅ WED 补丁已注入，改动文件："
+    git status --short | sed 's/^/    /'
+    echo "----------------------------------------"
+    git diff --stat | tail -12
+  else
+    # 既不能正向打、也不能反向打 = 源码变了，补丁失配
+    echo "::error::WED 补丁无法应用：ponwrt 的 mt76 pin 或 airoha 目标已变更"
+    echo "::error::请重新生成补丁（见 wed-ci-kit/README.md「补丁失配后怎么修」）"
+    echo "::error::本地复现：cd ponwrt && git apply --check /path/to/wifi-wed.diff"
+    exit 1
+  fi
+fi

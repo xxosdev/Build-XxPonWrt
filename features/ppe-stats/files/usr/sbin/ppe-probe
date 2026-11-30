@@ -1,0 +1,277 @@
+#!/bin/sh
+# ---------------------------------------------------------------------------
+# ppe-stats-probe.sh —— AN7581/AN7583 PPE SRAM 间接端口探测器（只读）
+#
+# 原理：CPU 访问 PPE SRAM 不是内存映射，而是"索引 + 数据窗口"的间接端口：
+#   REG_PPE_RAM_CTRL  = FE_BASE + PPE_OFF + 0x31c   写 [23:8]=index, [0]=REQ
+#                                                   读回 [31]=ACK
+#   REG_PPE_RAM_ENTRY = FE_BASE + PPE_OFF + 0x320   +4*i 读第 i 个 32bit 字
+#   内核 airoha_ppe_foe_get_entry_locked() 用的就是这套握手。
+#
+# 基址校验：BND_AGE1(0) = 0x1fb50000 + 0x0c00 + 0x240 = 0x1fb50e40，
+#   默认 0x00010007（FIN=1s / TCP=7？随内核版本漂移），ponwrt 改 30s 后 0x001E003C。
+#   读回 0 说明基址或 PPE 编号不对，脚本会直接退出。
+#
+# 三种用法：
+#   校准        ./ppe-stats-probe.sh -p b -s 0 -c 2 -w 20
+#   扫统计区    ./ppe-stats-probe.sh -p b -s 4096 -c 1024 -z -i 20
+#   探已建流    ./ppe-stats-probe.sh -a -i 20
+#
+# -i SEC 会采两遍（间隔 SEC 秒）并打印每个槽的增量 —— 判定"是否在记账"只看这个。
+#
+# 只读：除了往 CTRL 写索引/REQ 位，不修改 SRAM 内容。
+# ---------------------------------------------------------------------------
+set -u
+
+FE_BASE=0x1fb50000
+PPE_OFF_0=0x0c00
+PPE_OFF_1=0x1c00
+RAM_CTRL_OFF=0x31c
+RAM_ENTRY_OFF=0x320
+BND_AGE1_OFF=0x240
+
+PPE="0"          # 0 | 1 | b(oth)
+START=4096
+COUNT=16
+WORDS=8
+ONLY_NZ=0
+AUTO=0
+INTERVAL=0
+
+usage() {
+	cat <<'EOF'
+用法: ppe-stats-probe.sh [选项]
+
+  -a        自动模式：从 /sys/kernel/debug/ppe/entries 取已建流的 hash，
+            只探它们对应的统计槽（最快、最准；两个 PPE 都试一遍）
+  -p PPE    0 = PPE1, 1 = PPE2, b = 两颗都探（默认 0；手动模式下建议 b）
+  -s START  起始槽号（默认 4096 = 数据区之后）
+  -c COUNT  探测多少个连续槽（默认 16）
+  -w WORDS  每槽读多少个 32bit 字（默认 8 = 32 字节；-w 20 = 80 字节整条）
+  -z        只打印非零槽
+  -i SEC    采两遍，间隔 SEC 秒，打印增量（判定 A 的关键选项）
+  -h        本帮助
+
+输出: <key>: w0 w1 w2 ...        十六进制原始值
+      -i 时: <key>: +delta sum_before -> sum_after
+EOF
+}
+
+while [ $# -gt 0 ]; do
+	case "$1" in
+		-a) AUTO=1; shift ;;
+		-p) PPE=$2; shift 2 ;;
+		-s) START=$2; shift 2 ;;
+		-c) COUNT=$2; shift 2 ;;
+		-w) WORDS=$2; shift 2 ;;
+		-z) ONLY_NZ=1; shift ;;
+		-i) INTERVAL=$2; shift 2 ;;
+		-h|--help) usage; exit 0 ;;
+		*) echo "未知参数: $1" >&2; usage; exit 1 ;;
+	esac
+done
+
+[ "$WORDS" -ge 1 ] && [ "$WORDS" -le 20 ] || { echo "WORDS 必须在 1..20" >&2; exit 1; }
+[ "$START" -ge 0 ] && [ "$START" -lt 8192 ] || { echo "START 必须在 0..8191" >&2; exit 1; }
+
+command -v devmem >/dev/null 2>&1 || {
+	echo "缺少 devmem：固件需 CONFIG_BUSYBOX_DEFAULT_DEVMEM=y" >&2; exit 1; }
+
+norm() {
+	v=${1:-0}
+	case "$v" in
+		0x*|0X*) ;;
+		*) v="0x$v" ;;
+	esac
+	echo "$v"
+}
+rd() { norm "$(devmem "$1" 32 2>/dev/null)"; }
+
+CTRL=0; ENTRY=0; CTRL_H=""; ENTRY_H=""
+
+# 切到某个 PPE 块（0/1）
+use_ppe() {
+	case "$1" in
+		0) _off=$PPE_OFF_0 ;;
+		1) _off=$PPE_OFF_1 ;;
+	esac
+	CTRL=$((FE_BASE + _off + RAM_CTRL_OFF))
+	ENTRY=$((FE_BASE + _off + RAM_ENTRY_OFF))
+	CTRL_H=$(printf '0x%x' "$CTRL")
+	ENTRY_H=$(printf '0x%x' "$ENTRY")
+}
+
+# --- 基址自校验：两颗 PPE 的 BND_AGE1 至少有一颗非 0 -----------------------
+_age_ok=0
+for _p in 0 1; do
+	case "$_p" in 0) _o=$PPE_OFF_0 ;; 1) _o=$PPE_OFF_1 ;; esac
+	_h=$(printf '0x%x' $((FE_BASE + _o + BND_AGE1_OFF)))
+	_v=$(( $(rd "$_h") ))
+	if [ "$_v" -ne 0 ]; then
+		_age_ok=1
+		echo "# BND_AGE1(ppe$_p) $_h = $(printf '0x%08x' "$_v")"
+	fi
+done
+if [ "$_age_ok" -eq 0 ]; then
+	echo "!! 两颗 PPE 的 BND_AGE1 都读回 0 —— 基址或寄存器布局不对，先停" >&2
+	echo "!! 手工确认: devmem 0x1fb50e40 32" >&2
+	exit 2
+fi
+
+# --- read_slot <slot> <words> ---------------------------------------------
+# 成功时设置 LAST_VALS（空格分隔的十六进制字）和 LAST_SUM
+read_slot() {
+	_idx=$1
+	_words=$2
+	# 索引左移到 [23:8]，并置 REQ(BIT0)
+	_req=$(printf '0x%08x' $(( (_idx << 8) | 1 )))
+	devmem "$CTRL_H" 32 "$_req" >/dev/null 2>&1 || return 1
+
+	# 内核 read_poll_timeout_atomic(..., 10us, 100) 即最多约 1ms；
+	# 这里每次 devmem 都是一次 fork（~5ms），100 次已经是宽松上限。
+	# 硬件正常时第一次读就该看到 ACK，等不到就是地址/布局错了，不要硬等。
+	_t=0
+	_v=0
+	while [ "$_t" -lt 100 ]; do
+		_v=$(( $(rd "$CTRL_H") ))
+		[ $(( _v & 0x80000000 )) -ne 0 ] && break
+		_t=$((_t + 1))
+	done
+	[ $(( _v & 0x80000000 )) -ne 0 ] || return 1
+
+	_out=""
+	_sum=0
+	_w=0
+	while [ "$_w" -lt "$_words" ]; do
+		_x=$(( $(rd "$(printf '0x%x' $((ENTRY + _w * 4)))") ))
+		_sum=$((_sum + _x))
+		_out="$_out $(printf '%08x' "$_x")"
+		_w=$((_w + 1))
+	done
+	LAST_VALS=$_out
+	LAST_SUM=$_sum
+	return 0
+}
+
+# --- 生成探测目标表：每行 "key ppe slot" -----------------------------------
+TF=/tmp/.ppe_probe_targets.$$
+F1=/tmp/.ppe_probe_pass1.$$
+F2=/tmp/.ppe_probe_pass2.$$
+trap 'rm -f "$TF" "$F1" "$F2"' EXIT INT TERM
+: > "$TF"
+
+if [ "$AUTO" -eq 1 ]; then
+	ENT=${PPE_ENTRIES:-/sys/kernel/debug/ppe/entries}
+	[ -r "$ENT" ] || { echo "读不到 $ENT（debugfs 未挂载 / 没开 DEBUG_FS）" >&2; exit 3; }
+
+	HASHES=$(awk '/^[ \t]*(0x|0X)?[0-9a-fA-F]+[ \t]/{print $1}' "$ENT" | sort -u)
+	[ -n "$HASHES" ] || {
+		echo "流表里没有条目 —— 先打点流量让 PPE 建流（ping 一下或 iperf3）" >&2
+		exit 4
+	}
+
+	# hash → 统计槽：槽号 = 4096 + (hash % 4096)，两颗 PPE 各试一次。
+	# 之所以两颗都试，是因为 hash 到 (PPE 编号, 槽内偏移) 的映射由驱动/硬件定，
+	# 从外部无法确证；两颗都读一遍，哪个在涨就是哪个。
+	for h in $HASHES; do
+		case "$h" in
+			0x*|0X*) hv=$((h)) ;;
+			*)       hv=$((0x$h)) ;;
+		esac
+		off=$((hv % 4096))
+		slot=$((4096 + off))
+		echo "$h@ppe0 0 $slot" >> "$TF"
+		echo "$h@ppe1 1 $slot" >> "$TF"
+	done
+	echo "# 自动模式：$(echo "$HASHES" | wc -l) 条已建流，映射到 $(wc -l < "$TF") 个待探测槽"
+else
+	case "$PPE" in
+		0) PLIST="0" ;;
+		1) PLIST="1" ;;
+		b|B) PLIST="0 1" ;;
+		*) echo "-p 只能是 0 / 1 / b" >&2; exit 1 ;;
+	esac
+	end=$((START + COUNT))
+	[ "$end" -gt 8192 ] && end=8192
+	echo "# 手动扫描：PPE=[$PLIST] 槽 $START..$((end - 1))，每槽 $WORDS 字"
+	for p in $PLIST; do
+		i=$START
+		while [ "$i" -lt "$end" ]; do
+			echo "ppe$p/slot$i $p $i" >> "$TF"
+			i=$((i + 1))
+		done
+	done
+fi
+
+# --- 采一遍 ---------------------------------------------------------------
+do_pass() {
+	_outfile=$1
+	: > "$_outfile"
+	_fail=0
+	while read -r key p slot; do
+		use_ppe "$p"
+		if ! read_slot "$slot" "$WORDS"; then
+			_fail=$((_fail + 1))
+			echo "!! $key 读取失败/ACK 超时" >&2
+			# 连续 3 个槽都超时 = 地址算错或 PPE 没上电，继续跑只会白等
+			if [ "$_fail" -ge 3 ]; then
+				echo "!! 连续 3 次 ACK 超时，中止（检查基址 / PPE 编号）" >&2
+				return 1
+			fi
+			continue
+		fi
+		_fail=0
+		echo "$key $LAST_SUM$LAST_VALS" >> "$_outfile"
+	done < "$TF"
+	return 0
+}
+
+echo "# 采样 1/$( [ "$INTERVAL" -gt 0 ] && echo 2 || echo 1 ) ..."
+do_pass "$F1" || exit 5
+[ -s "$F1" ] || { echo "一个槽都没读成功，先做校准（-p b -s 0 -c 2 -w 20）" >&2; exit 5; }
+
+if [ "$INTERVAL" -gt 0 ]; then
+	echo "# 等待 ${INTERVAL}s（保持流量在跑）..."
+	sleep "$INTERVAL"
+	echo "# 采样 2/2 ..."
+	do_pass "$F2" || exit 5
+
+	echo
+	printf '%-16s %10s %10s %10s\n' "KEY" "SUM1" "SUM2" "DELTA"
+	printf '%-16s %10s %10s %10s\n' "----" "----" "----" "-----"
+	awk '
+		NR == FNR { s1[$1] = $2; next }
+		{
+			key = $1; s2 = $2
+			d = s2 - s1[key]
+			if (d > 0)        mark = "  <== 增长"
+			else if (d < 0)   mark = "  <-- 减少(可疑)"
+			else              mark = ""
+			printf "%-16s %10.0f %10.0f %10.0f%s\n", key, s1[key], s2, d, mark
+		}
+	' "$F1" "$F2"
+
+	G=$(awk 'NR==FNR{s1[$1]=$2;next} { if ($2 - s1[$1] > 0) n++ } END { print n+0 }' "$F1" "$F2")
+	echo
+	if [ "$G" -gt 0 ]; then
+		echo ">>> $G 个槽在 ${INTERVAL}s 内数值增长 —— 硬件正在记账（判定 A 方向）"
+	else
+		echo ">>> 0 个槽增长 —— 硬件没有自动记账（判定 B 方向，需要 AC 重定向）"
+		echo ">>> 若同时确认数据区（-s 0）可正常读出流表项，即可定 B"
+	fi
+	exit 0
+fi
+
+# 单次采样：直接打印
+while read -r key sum vals; do
+	_nz=0
+	for w in $vals; do
+		[ "$w" != "00000000" ] && { _nz=1; break; }
+	done
+	[ "$ONLY_NZ" -eq 1 ] && [ "$_nz" -eq 0 ] && continue
+	printf '%-18s%s\n' "$key:" "$vals"
+done < "$F1"
+
+if [ "$ONLY_NZ" -eq 0 ]; then
+	echo "# 共 $(wc -l < "$TF") 个槽；加 -z 只看非零；加 -i 20 看增量"
+fi

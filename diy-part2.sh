@@ -377,3 +377,68 @@ EOF
 fi
 
 echo "🎉 diy-part2.sh 执行完毕"
+
+# =============================================================================
+# [BLOCK-01] PPE 每流硬件统计
+# -----------------------------------------------------------------------------
+# 做什么：打开内核每流统计槽（FLOW_STATS）+ 打 992 探针补丁
+# 为什么：AN7581 在 991 直编补丁下 stats_update 被 `&& npu` 短路，统计恒 0；
+#        992 让 7581 先请 NPU 编程 PPE，失败原路回退到直编
+# 副作用：PPE SRAM 流表 8192 → 4096/颗（每流统计槽占用另一半 SRAM）
+# 关闭：BLOCK_01_PPE_STATS_ENABLE=false，或本行到 [BLOCK-01 END] 全部加 #
+# 回滚：删本块 + 删 features/ppe-stats/ 目录
+# =============================================================================
+BLOCK_01_PPE_STATS_ENABLE=true
+
+if [ "$BLOCK_01_PPE_STATS_ENABLE" = "true" ]; then
+  echo "==== [BLOCK-01] PPE 每流统计 ===="
+
+  # ---- 1.1 内核：每流统计槽 --------------------------------------------
+  # Kconfig 依赖 NET_AIROHA + NET_AIROHA_NPU（两者在 an7581 config 里都已是 y）。
+  # 只能改 target 的 config-6.18，不能只写 .config —— 内核配置由该文件在
+  # 编译期合并生成（pbs05/ponwrt 的 diy-ponwrt-full-2.sh 同款做法）。
+  for SOC_C in an7581 an7583; do
+    KC="target/linux/airoha/${SOC_C}/config-6.18"
+    [ -f "$KC" ] || continue
+    sed -i 's/^# CONFIG_NET_AIROHA_FLOW_STATS is not set$/CONFIG_NET_AIROHA_FLOW_STATS=y/' "$KC"
+    grep -q '^CONFIG_NET_AIROHA_FLOW_STATS=y' "$KC" \
+      || echo 'CONFIG_NET_AIROHA_FLOW_STATS=y' >> "$KC"
+    grep -q '^CONFIG_NET_AIROHA_FLOW_STATS=y' "$KC" \
+      && echo "  ok  $SOC_C FLOW_STATS=y" || echo "  ::error::$SOC_C FLOW_STATS 打开失败"
+  done
+
+  # ---- 1.2 驱动补丁 P0：7581 先试 NPU 编程 PPE（失败原路回退）----------
+  # 为什么上：991 把 7581 定成「CPU 直编 PPE」，于是 eth->npu 恒为 NULL，
+  #   foe_commit_entry 里 `if (!rx_wlan && npu)` 短路、foe_entry_get_stats 恒 0
+  #   —— 每流硬件统计拿不到。NPU 才是 PPE stats 队列的持有者，所以先请它编程。
+  # 为什么不怕：任一环节失败就落到下面的直编分支，eth->npu 保持 NULL，
+  #   表项 PSE_PORT 不变（不会把包导向没人收的 AC 口），转发与今天完全一致。
+  #   唯一副作用：SRAM 数据条目 8192 → 4096/颗（统计槽占另一半）。
+  # 判读：刷完看 dmesg 里的 "NPU path OK" / "NPU path failed"，
+  #   再看 /sys/kernel/debug/ppe/config 的 npu_attached。
+  # 关闭：BLOCK_01_APPLY_PATCH=false（991 还在，只是不加探针）
+  BLOCK_01_APPLY_PATCH=true
+  if [ "$BLOCK_01_APPLY_PATCH" = "true" ]; then
+    PDIR="target/linux/airoha/patches-6.18"
+    P0="$GITHUB_WORKSPACE/features/ppe-stats/patches/992-net-airoha-ppe-npu-path-probe-for-AN7581.patch"
+    if [ ! -f "$P0" ]; then
+      echo "::error::BLOCK_01_APPLY_PATCH=true 但找不到 $P0"
+      exit 1
+    fi
+    # 992 依赖 991 提供的 airoha_ppe_use_cpu_init() 和 hw_initialized 字段。
+    # 991 是 ADD_MT76_WED 那段注入的；那段被关掉时这里必须停手，否则补丁打不上。
+    if ! grep -qs "airoha_ppe_use_cpu_init" "$PDIR"/991-*.patch; then
+      echo "::error::$PDIR 里没有 991（ADD_MT76_WED 被关了？），992 无处可打"
+      exit 1
+    fi
+    mkdir -p "$PDIR"
+    cp "$P0" "$PDIR/"
+    # 自检「失败原路回退」这个前提还在，否则探针一挂就是断网而不是退化
+    grep -qs "fallback to CPU direct init" "$PDIR"/992-*.patch \
+      && echo "  ok  992 探针补丁已就位（带回退分支）" \
+      || { echo "::error::992 补丁缺回退分支，拒绝编译"; exit 1; }
+  fi
+
+  echo "==== [BLOCK-01] 完成 ===="
+fi
+# ------------------------------ [BLOCK-01 END] -------------------------------

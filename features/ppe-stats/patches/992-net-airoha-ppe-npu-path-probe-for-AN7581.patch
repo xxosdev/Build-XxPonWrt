@@ -1,0 +1,101 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+Subject: [PATCH] net: airoha: probe the NPU-owned PPE stats path on AN7581
+
+探针补丁 P0（992）：AN7581 先试 NPU 编程 PPE，失败原路回退。
+
+为什么值得编这一发：无论成败都有信息量，且最坏结果与今天完全一致。
+  成功 → dmesg 打 "NPU path OK"，ppe/config 里 npu_attached=1，PPE SRAM 的
+         4096 个统计槽由 NPU 持有 → C 路线成立，可以进用户态采集器
+  失败 → dmesg 打 "NPU path failed"，回退到 an7581_hw_init 直编，
+         eth->npu 保持 NULL，foe_commit_entry 里 `if (!rx_wlan && npu)` 短路，
+         表项 PSE_PORT 保持原值，不会把包导向没人收的 AC 口 → 转发性能不变
+  唯一副作用：SRAM 数据条目 8192 → 4096/颗（统计槽占掉另一半）
+
+两处代码改动：
+ (1) airoha_ppe_get_num_stats_entries()：去掉 991 加的
+     `|| airoha_ppe_use_cpu_init(ppe->eth)`，让 7581 也返回
+     PPE_STATS_NUM_ENTRIES。必须在 probe 之前生效 —— foe_stats 的 DMA 分配
+     在 airoha_ppe_init() 里按这个返回值决定，不放开守卫就拿不到 DMA 地址。
+ (2) airoha_ppe_offload_setup()：在 7581 的直编分支前面插入 NPU 尝试 + 回退。
+     顺序必须是 an7581_hw_init() → hw_init() → foe_flow_stats_reset()：
+     an7581_hw_init() 写死 SRAM 表项=4，hw_init() 才按统计槽数扣成可用值，
+     两个顺序反了统计槽会被覆盖回去。
+
+     hunk 的锚点只用 991 自己插入的那 5 行（`if (airoha_ppe_use_cpu_init(eth)) {` 及其后 4 行），
+     不引用函数签名/声明区。2026-11-30 那次整机编译就是栽在 7 行前置上下文上
+     （Hunk #2 FAILED at 1912）：9xx 补丁组合一变，那几行的行号就漂，而 991
+     +` 行是 991 亲手写进去的，永远在。
+
+第三处不需要改代码：回退分支 eth->npu == NULL，991 已把这个状态处理干净。
+
+若上游把 7581 的 NPU 路径合了，本补丁会因 (1) 的上下文不匹配而失败 ——
+届时删掉本文件、把 diy-part2.sh 里 BLOCK_01_APPLY_PATCH 改回 false 即可。
+
+--- a/drivers/net/ethernet/airoha/airoha_ppe.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe.c
+@@ -48,7 +48,7 @@ static int airoha_ppe_get_num_stats_entries(struct airoha_ppe *ppe)
+ 	if (!IS_ENABLED(CONFIG_NET_AIROHA_FLOW_STATS))
+ 		return -EOPNOTSUPP;
+ 
+-	if (airoha_is_7583(ppe->eth) || airoha_ppe_use_cpu_init(ppe->eth))
++	if (airoha_is_7583(ppe->eth))
+ 		return -EOPNOTSUPP;
+ 
+ 	return PPE_STATS_NUM_ENTRIES;
+@@ -1917,5 +1917,54 @@ static int airoha_ppe_offload_setup(struct airoha_eth *eth)
+ 	if (airoha_ppe_use_cpu_init(eth)) {
++		/* Probe: try the NPU path first. The NPU owns the PPE stats
++		 * queue, so only it can hand us per-flow hardware counters
++		 * on AN7581. Any failure falls through to the CPU direct
++		 * init below, which is the current behaviour.
++		 */
++		npu = airoha_ppe_npu_get(eth);
++		if (!IS_ERR(npu)) {
++			err = npu->ops.ppe_init(npu);
++			if (!err)
++				err = airoha_ppe_wait_for_npu_init(eth);
++			if (!err) {
++				ppe_num_stats_entries =
++					airoha_ppe_get_total_num_stats_entries(ppe);
++				if (ppe_num_stats_entries > 0)
++					err = npu->ops.ppe_init_stats(npu,
++							ppe->foe_stats_dma,
++							ppe_num_stats_entries);
++				else
++					/* No stats slots means this whole exercise
++					 * buys nothing, while eth->npu != NULL does
++					 * change AC redirection. Zero benefit must
++					 * not change the forwarding path: bail out.
++					 */
++					err = -EOPNOTSUPP;
++			}
++			if (!err) {
++				pr_info("airoha-ppe: NPU path OK, hw flow stats enabled\n");
++				/* FE-side static config first, then hw_init()
++				 * so the SRAM entry count is reduced for the
++				 * stats slots instead of being overwritten.
++				 */
++				airoha_ppe_an7581_hw_init(eth);
++				airoha_ppe_hw_init(ppe);
++				airoha_ppe_foe_flow_stats_reset(ppe, npu);
++				WRITE_ONCE(ppe->hw_initialized, true);
++				rcu_assign_pointer(eth->npu, npu);
++				synchronize_rcu();
++
++				return 0;
++			}
++			pr_warn("airoha-ppe: NPU path failed (%d), fallback to CPU direct init\n",
++				err);
++			npu->ops.ppe_deinit(npu);
++			airoha_npu_put(npu);
++		} else {
++			pr_warn("airoha-ppe: no NPU (%ld), CPU direct init\n",
++				PTR_ERR(npu));
++		}
++
+ 		airoha_ppe_an7581_hw_init(eth);
+ 		airoha_ppe_hw_init(ppe);
+ 		WRITE_ONCE(ppe->hw_initialized, true);
+ 		synchronize_rcu();
+-- 
+2.43.0

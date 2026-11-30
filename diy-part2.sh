@@ -68,8 +68,10 @@ find package/ feeds/ files/ -type f \( -name "cpuinfo" -o -name "tempinfo" \) 2>
   sed -i 's|printf("%.1f°C", [$]0 / 1000)|printf("%.1f°C", ($0 / 1000) - 10)|g' "$f"
 done
 # airoha SoC 状态 RPC 后端脚本 (luci.airoha_npu)
+# 插件在 2026-11 换过温度变量名（temp_raw -> traw），sed 失配时不会报错，
+# 编译照过、只有刷完看到温度没偏移才发现。改插件版本时对着源码核一遍这里。
 find package/ feeds/ files/ -type f -name "luci.airoha_npu" 2>/dev/null | while read -r f; do
-  sed -i 's|cpu_temp=$((temp_raw / 1000))|cpu_temp=$(( (temp_raw / 1000) - 10 ))|g' "$f"
+  sed -i 's|cpu_temp=$((traw / 1000))|cpu_temp=$(( (traw / 1000) - 10 ))|g' "$f"
 done
 echo "✅ 温度显示偏移 (-10°C)：CPU/WiFi"
 
@@ -222,6 +224,43 @@ for cfg in target/linux/airoha/config-* target/linux/generic/config-*; do
 done
 
 # ---------------------------------------------------------
+# 6.5 保留 Homeproxy 面板，把 sing-box 核心移出固件
+#
+# 为什么要单独处理：/usr/bin/sing-box 是 Go 编出来的单文件，实测 56.6 MB，
+# 而整块 squashfs 才 93 MB。面板本身只有 124 KB，留面板扔核心最划算。
+#
+# 只删二进制没用：luci-app-homeproxy 的 LUCI_DEPENDS 里有 +sing-box，
+# LUCI_EXTRA_DEPENDS 还有版本约束，Kconfig 的 select 会把它强行选回 =y，
+# 编出来的镜像里照样有那 56.6 MB。
+#
+# 想恢复：把下面两条 sed 注释掉，再打开第 7 节的 CONFIG_PACKAGE_sing-box=y。
+# 想临时用：把对应架构的 sing-box 丢进 /usr/bin/ 并 chmod +x 即可
+# （现在这版固件里就有一份，可以先 scp 出来存着）。
+# ---------------------------------------------------------
+HP_MK=$(find package/ feeds/ files/ -type f -path "*luci-app-homeproxy/Makefile" 2>/dev/null | head -n 1)
+if [ -n "$HP_MK" ]; then
+  # ① LUCI_DEPENDS 里的 +sing-box —— 必须整行删。这行末尾是续行符 \，
+  #    只删内容留个空行，会把上一行的 \ 续行截断，后面的 +firewall4 会
+  #    变成孤立命令，make 直接报错。
+  sed -i '/^[[:space:]]*+sing-box[[:space:]]*\\$/d' "$HP_MK"
+  # ② 版本约束也要摘，否则包元数据里仍写着 sing-box (>=1.15.0_alpha13-r2)，
+  #    镜像装配时找不到依赖会失败。
+  sed -i 's|^LUCI_EXTRA_DEPENDS:=.*|# LUCI_EXTRA_DEPENDS:=sing-box (>=1.15.0_alpha13-r2)   # 核心不进固件|' "$HP_MK"
+
+  # 门禁：没摘干净的话，编译**不会报错**，只是 56.6 MB 又悄悄回到镜像里，
+  # 刷完才发现体积没降。所以这里不看某一行长什么样，而是把「还剩下的、
+  # 非注释的 sing-box 字样」全部找出来 —— 上游哪天把依赖挪到行内
+  # （+luci-base +sing-box +firewall4 一行写完），整行删也会失配。
+  LEFT=$(grep -n 'sing-box' "$HP_MK" 2>/dev/null | grep -v ':[[:space:]]*#' || true)
+  if [ -n "$LEFT" ]; then
+    echo "::error::luci-app-homeproxy 里还有 sing-box 依赖没摘干净（上游改写法了？）"
+    echo "$LEFT"
+    exit 1
+  fi
+  echo "✅ Homeproxy 面板保留，sing-box 核心依赖已摘除"
+fi
+
+# ---------------------------------------------------------
 # 7. 向 .config 强制注入公共的软件包配置
 # ---------------------------------------------------------
 if [ -f .config ]; then
@@ -229,7 +268,8 @@ if [ -f .config ]; then
   sed -i '/CONFIG_PACKAGE_geoview/d' .config
   sed -i '/CONFIG_PACKAGE_v2ray-plugin/d' .config
   sed -i '/CONFIG_PACKAGE_xray-core/d' .config
-  # sed -i '/CONFIG_PACKAGE_sing-box/d' .config  # 已转为源码编译，不再删除
+  # sing-box 核心不进固件（56.6 MB，见 6.5 节）；基座 config 若带回来也清掉
+  sed -i '/CONFIG_PACKAGE_sing-box/d' .config
   sed -i '/CONFIG_PACKAGE_dae=/d' .config
   sed -i '/CONFIG_PACKAGE_daed=/d' .config
   # 彻底清除基座与机型配置中遗留的普通 wpad，防止与 mesh 版互斥冲突
@@ -280,7 +320,7 @@ CONFIG_PACKAGE_ddns-go=y
 CONFIG_PACKAGE_luci-theme-aurora=y
 CONFIG_PACKAGE_luci-app-lucky=y
 CONFIG_PACKAGE_luci-app-homeproxy=y
-CONFIG_PACKAGE_sing-box=y
+# sing-box 核心不进固件：见 6.5 节（依赖已摘、二进制不装）；要用时放到 /usr/bin/
 
 # --- Honk 引擎及其依赖 (上游资产未发布，暂停；恢复时去掉下面两行注释) ---
 #CONFIG_PACKAGE_honk=y

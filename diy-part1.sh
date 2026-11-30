@@ -407,3 +407,27 @@ if [ "${ADD_MT76_WED}" = "true" ]; then
     exit 1
   fi
 fi
+
+# =============================================================================
+# [BLOCK-02a] luci-app-oaf-lite —— 终端流量统计（User List 页面 + C 采样器）
+# -----------------------------------------------------------------------------
+# 放哪儿：diy-part1.sh 末尾（这里已有 PKG_DIR 与 clone()，且运行时 feeds 已装好）
+# 做什么：从公开仓库拉插件源码到 package/custom/luci-app-oaf-lite
+# 关闭：把 BLOCK_02_OAF_LITE_ENABLE 改成 false，或本行到 [BLOCK-02a END] 全部加 #
+# 配套：还要 diy-part2.sh 里的 [BLOCK-02b] 把包选进 .config
+# 仓库：https://github.com/xxosdev/luci-app-oaf-lite（package.mk 显式装配）
+# =============================================================================
+BLOCK_02_OAF_LITE_ENABLE=true
+
+if [ "$BLOCK_02_OAF_LITE_ENABLE" = "true" ]; then
+  echo "==== [BLOCK-02a] 拉取 luci-app-oaf-lite ===="
+  clone https://github.com/xxosdev/luci-app-oaf-lite "$PKG_DIR/luci-app-oaf-lite" main
+
+  # clone() 失败只打 warning 不中断，这里升级成硬失败，避免白跑两小时编译
+  if [ ! -f "$PKG_DIR/luci-app-oaf-lite/Makefile" ]; then
+    echo "::error::luci-app-oaf-lite 拉取失败或缺 Makefile"
+    exit 1
+  fi
+  echo "  ok  luci-app-oaf-lite @ $(git -C "$PKG_DIR/luci-app-oaf-lite" rev-parse --short HEAD 2>/dev/null || echo '?')"
+fi
+# ----------------------------- [BLOCK-02a END] -------------------------------

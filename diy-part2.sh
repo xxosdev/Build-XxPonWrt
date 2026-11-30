@@ -442,3 +442,30 @@ if [ "$BLOCK_01_PPE_STATS_ENABLE" = "true" ]; then
   echo "==== [BLOCK-01] 完成 ===="
 fi
 # ------------------------------ [BLOCK-01 END] -------------------------------
+
+# =============================================================================
+# [BLOCK-02b] 把 luci-app-oaf-lite 选进固件
+# -----------------------------------------------------------------------------
+# 放哪儿：diy-part2.sh 末尾（必须在 make defconfig 之前）
+# 依赖：BLOCK-02a 已把包 clone 到 package/custom/luci-app-oaf-lite
+# 关闭：BLOCK_02_PKG_ENABLE=false，或本行到 [BLOCK-02b END] 全部加 #
+# 说明：包依赖（luci-compat/luci-lib-jsonc/luci-lib-nixio/libuci-lua/lua/
+#       conntrack）由 DEPENDS 自动解析，这里只显式兜 luci-compat
+# =============================================================================
+BLOCK_02_PKG_ENABLE=true
+
+if [ "$BLOCK_02_PKG_ENABLE" = "true" ]; then
+  echo "==== [BLOCK-02b] 选中 luci-app-oaf-lite ===="
+  if [ -d "package/custom/luci-app-oaf-lite" ]; then
+    sed -i '/^# CONFIG_PACKAGE_luci-app-oaf-lite is not set$/d' .config
+    grep -q '^CONFIG_PACKAGE_luci-app-oaf-lite=y' .config \
+      || echo 'CONFIG_PACKAGE_luci-app-oaf-lite=y' >> .config
+    grep -q '^CONFIG_PACKAGE_luci-compat=y' .config \
+      || echo 'CONFIG_PACKAGE_luci-compat=y' >> .config
+    echo "  ok  luci-app-oaf-lite + luci-compat"
+  else
+    echo "::error::package/custom/luci-app-oaf-lite 不存在（BLOCK-02a 没跑？）"
+    exit 1
+  fi
+fi
+# ----------------------------- [BLOCK-02b END] -------------------------------

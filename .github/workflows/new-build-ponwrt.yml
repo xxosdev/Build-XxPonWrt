@@ -29,11 +29,11 @@ env:
   SOC: ${{ github.event.inputs.soc || 'an7581' }}
   BUILD_SCOPE: ${{ github.event.inputs.scope || 'firmware' }}
   IGNORE_CACHE: ${{ github.event.inputs.ignore_cache || 'false' }}
-  # WiFi WED 硬件加速开关：手动执行时由下拉框控制，repository_dispatch 时默认开启
-  ADD_MT76_WED: ${{ github.event.inputs.wifi_wed || 'true' }}
 
-  # ---- 特性开关（与 diy-part1.sh / diy-part2.sh 里的 BLOCK 开关联动）----
+  # ---- 特性开关（与 diy-part2.sh 里的 BLOCK 开关联动）----
   # 关掉某个 BLOCK 时，这里同步改成 'false'，对应的门禁/核验会自动跳过
+  # 注意：WED/NPU 已内置在 ponwrt 源码（990-01/990-02 与 mt76 的 130~134），
+  #       CI 侧不再注入补丁，因此没有对应开关。
   ENABLE_PPE_STATS: 'true'   # BLOCK-01：内核每流统计槽 + 992 探针补丁
   ENABLE_OAF_LITE: 'true'    # BLOCK-02：luci-app-oaf-lite
 
@@ -94,14 +94,6 @@ on:
         options:
           - 'false'
           - 'true'
-      wifi_wed:
-        description: 'WiFi WED 硬件加速 (Airoha WED)'
-        required: true
-        default: 'true'
-        type: choice
-        options:
-          - 'true'
-          - 'false'
       upload_release:
         description: '固件发布到本仓 Release'
         required: false
@@ -739,37 +731,50 @@ jobs:
           echo "FILE_DATE=_$(date +"%Y%m%d%H%M")" >> "$GITHUB_ENV"
 
       # =========================================================
-      # WiFi WED 编译体检（new-build-ponwrt.yml 专用，注意 6 空格缩进）
+      # WiFi WED / NPU 编译体检（new-build-ponwrt.yml 专用，注意 6 空格缩进）
       # 插入位置：`Compile the firmware`（id: compile）之后、`Check space usage` 之前
+      #
+      # WED/NPU 由 ponwrt 源码内置（内核 990-01/990-02，mt76 130~134），
+      # CI 不再注入补丁，所以这里不以任何开关为条件 —— 每个带 WiFi 的机型都要过。
       # =========================================================
       - name: Verify WiFi WED
-        if: env.BUILD_SCOPE != 'toolchain-only' && env.ADD_MT76_WED == 'true'
+        if: env.BUILD_SCOPE != 'toolchain-only'
         run: |
           cd "$BUILD_ROOT/openwrt"
 
           fail() { echo "::error::$1"; exit 1; }
 
-          # 1) 补丁确实留在包里（make 时会用到）
-          ls package/kernel/mt76/patches/12[0-2]-*.patch >/dev/null 2>&1 \
-            || fail "mt76 WED 补丁不在 package/kernel/mt76/patches/ 里"
+          # 1) 补丁在源码里（内置，不依赖 CI 注入）
+          ls package/kernel/mt76/patches/13[0-4]-*.patch >/dev/null 2>&1 \
+            || fail "mt76 WED/NPU 补丁（130~134）不在 package/kernel/mt76/patches/ 里"
+          ls target/linux/airoha/patches-6.18/990-0[12]-*.patch >/dev/null 2>&1 \
+            || fail "airoha WED 内核补丁（990-01/990-02）不在源码里"
 
-          # 2) 内核配置里 WED provider 打开了
+          # 2) 内核配置里 WED provider 打开了（由 target/linux/airoha/an7581/config-6.18 决定）
           KC=$(ls build_dir/target-*/linux-airoha_an7581/linux-*/.config 2>/dev/null | head -1)
           [ -n "$KC" ] || fail "找不到内核 .config"
           grep -q '^CONFIG_NET_AIROHA_SOC_WED=y' "$KC"      || fail "内核未启用 CONFIG_NET_AIROHA_SOC_WED"
           grep -q '^CONFIG_NET_MEDIATEK_WED_COMMON=y' "$KC" || fail "内核未启用 CONFIG_NET_MEDIATEK_WED_COMMON"
 
-          # 3) kmod-mt7915e 确实进了固件配置
-          grep -q '^CONFIG_PACKAGE_kmod-mt7915e=y' .config || echo "::warning::kmod-mt7915e 未启用（该机型可能没有 WiFi）"
+          # 3) 带 WiFi 的机型才检查 .ko —— 本步骤已改为无条件执行，
+          #    没启用 kmod-mt7915e 的机型（纯光猫）在这里正常退出，不算失败
+          if ! grep -q '^CONFIG_PACKAGE_kmod-mt7915e=y' .config; then
+            echo "ℹ️ 该机型未启用 kmod-mt7915e，跳过 WED .ko 检查"
+            exit 0
+          fi
 
-          # 4) 编出来的 mt7915e.ko 带 WED 代码
+          # 4) 编出来的 mt7915e.ko 带 WED 代码（符号名随 mt76 版本漂移，故只 warning）
           KO=$(find build_dir -name mt7915e.ko 2>/dev/null | head -1)
-          [ -n "$KO" ] || fail "找不到 mt7915e.ko"
-          strings "$KO" | grep -q 'mt7915_wed' || fail "mt7915e.ko 不含 WED 代码（补丁没生效）"
+          [ -n "$KO" ] || fail "启用了 kmod-mt7915e 但找不到 mt7915e.ko"
+          if strings "$KO" | grep -q 'mt7915_wed\|mtk_wed'; then
+            echo "✅ mt7915e.ko 含 WED 符号"
+          else
+            echo "::warning::mt7915e.ko 里没找到 mt7915_wed/mtk_wed 符号，请人工确认 WED 是否编进去了"
+          fi
 
-          # 5) 模块参数里带 wed_enable（自动挂 WED 的关键）
-          grep -rq 'wed_enable' package/base-files/files/etc/modules.d 2>/dev/null \
-            || echo "::warning::modules.d 里没看到 wed_enable，检查 mt76 Makefile 的 MODPARAMS"
+          # 5) MODPARAMS 带 wed_enable/npu_enable（源码 mt76 Makefile 里预置）
+          grep -q 'MODPARAMS.mt7915e.*npu_enable=1' package/kernel/mt76/Makefile \
+            || echo "::warning::mt76 Makefile 里没看到 MODPARAMS.mt7915e npu_enable=1"
 
           echo "✅ WiFi WED 体检通过：$KO"
 

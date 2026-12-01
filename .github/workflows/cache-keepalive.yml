@@ -1,27 +1,141 @@
-name: Keep Toolchain Cache Alive
+name: Keep Build Caches Alive
 
-# actions/cache 的条目 7 天不访问会被回收，
-# 每 5 天 touch 一次工具链缓存，保证常用机型不用每次重编工具链。
+# =========================================================
+# 每 3 天真实恢复一次各族最新缓存（同时支持两个源码仓库与 dl 缓存），
+# 刷新 lastAccessedAt，彻底避开 GitHub Actions 7 天未访问自动回收。
+# =========================================================
+
 on:
   schedule:
-    - cron: '0 0 */5 * *'
+    - cron: '0 0 */3 * *'
   workflow_dispatch:
+    inputs:
+      dry_run:
+        description: '只列出缓存，不做恢复'
+        required: false
+        default: 'false'
+        type: choice
+        options:
+          - 'false'
+          - 'true'
+
+permissions:
+  contents: read
+  actions: write
 
 jobs:
-  keepalive:
+  enum:
     runs-on: ubuntu-latest
+    outputs:
+      keys: ${{ steps.list.outputs.keys }}
+      count: ${{ steps.list.outputs.count }}
     steps:
-      - name: Touch toolchain caches
-        uses: actions/cache/restore@v5
-        with:
-          path: /tmp/dummy
-          key: ponwrt-toolchain-
-          lookup-only: true   # 只检查不下载，几秒完成
+      - name: List latest cache keys per family
+        id: list
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh cache list -R "$GITHUB_REPOSITORY" --limit 200 \
+            --json key,createdAt,sizeInBytes > all.json
 
-      - name: Touch dl caches
+          echo "===== 当前全部 ponwrt-* 缓存 ====="
+          jq -r '.[] | select(.key | startswith("ponwrt-"))
+                 | "\(.createdAt[0:16])\t\(.sizeInBytes/1048576|floor)MB\t\(.key)"' all.json | sort -r
+
+          KEYS=$(jq -r '
+            [ .[] | select(.key | startswith("ponwrt-")) ]
+            | group_by(.key
+                | sub("-early$"; "")
+                | sub("-[0-9a-f]{7,40}$"; "")
+                | sub("-[0-9]{6}$"; ""))
+            | map(
+                (sort_by(.createdAt) | reverse) as $g
+                | ($g[0].key | sub("-early$"; "")) as $latest_base
+                | (($g | map(select(.key == $latest_base)) \vert{} first) //$g[0]).key
+              )
+            | .[]' all.json)
+
+          COUNT=$(printf '\%s\n' "$KEYS" | grep -c . || true)
+          echo "count=$COUNT" >> "$GITHUB_OUTPUT"
+
+          if [ "$COUNT" -eq 0 ]; then
+            echo "::warning::暂无 ponwrt-* 缓存"
+            echo 'keys=["__none__"]' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          echo "keys=$(printf '%s\n' "$KEYS" \vert{} jq -R -s 'split("\n") \vert{} map(select(length>0))' \vert{} tr -d '\n')" >> "$GITHUB_OUTPUT"
+
+  touch:
+    needs: enum
+    if: needs.enum.outputs.count != '0' && github.event.inputs.dry_run != 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        key: ${{ fromJson(needs.enum.outputs.keys) }}
+      fail-fast: false
+      max-parallel: 4
+    steps:
+      - name: Prepare target directories
+        run: |
+          echo "保活目标 key: ${{ matrix.key }}"
+          sudo mkdir -p /workdir/openwrt/dl \
+                        /workdir/openwrt/.ccache \
+                        /workdir/openwrt/staging_dir/host \
+                        /workdir/openwrt/staging_dir/hostpkg \
+                        /workdir/openwrt/staging_dir/toolchain
+          sudo chown -R "$USER":"$USER" /workdir
+
+      - name: Restore dl cache (${{ matrix.key }})
+        id: t-dl
+        if: startsWith(matrix.key, 'ponwrt-dl-')
         uses: actions/cache/restore@v5
         continue-on-error: true
         with:
-          path: /tmp/dummy
-          key: ponwrt-dl-master-
-          lookup-only: true
+          path: /workdir/openwrt/dl
+          key: ${{ matrix.key }}
+
+      - name: Restore build cache (${{ matrix.key }})
+        id: t-build
+        if: ${{ !startsWith(matrix.key, 'ponwrt-dl-') }}
+        uses: actions/cache/restore@v5
+        continue-on-error: true
+        with:
+          path: |
+            /workdir/openwrt/.ccache
+            /workdir/openwrt/staging_dir/host*
+            /workdir/openwrt/staging_dir/tool*
+          key: ${{ matrix.key }}
+
+      - name: Result
+        if: always()
+        run: |
+          HIT="${{ steps.t-dl.outputs.cache-hit || steps.t-build.outputs.cache-hit }}"
+          if [ "$HIT" = "true" ]; then
+            echo "✅ 命中并已刷新访问时间: ${{ matrix.key }}"
+          else
+            echo "::warning::未命中 ${{ matrix.key }}（可能位于非默认分支或已被 7 天规则回收）"
+          fi
+          du -sh /workdir/openwrt 2>/dev/null || true
+
+  verify:
+    needs: [enum, touch]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Show all caches
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          {
+            echo "### 缓存保活总览"
+            echo '```text'
+            gh cache list -R "$GITHUB_REPOSITORY" --limit 200 \
+              --json key,sizeInBytes,createdAt,lastAccessedAt \
+              --jq 'sort_by(.createdAt) | reverse | .[]
+                    | "创建 \(.createdAt)  访问 \(.lastAccessedAt)  \(.sizeInBytes/1048576|floor)MB  \(.key)"'
+            echo '```'
+            gh cache list -R "$GITHUB_REPOSITORY" --limit 200 --json sizeInBytes \
+              --jq '([.[].sizeInBytes] | add // 0) / 1048576 | floor | "**当前总占用：\(. ) MB / 10240 MB**"'
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -519,3 +519,101 @@ if [ "$BLOCK_02_PKG_ENABLE" = "true" ]; then
   fi
 fi
 # ----------------------------- [BLOCK-02b END] -------------------------------
+
+# =============================================================================
+# [BLOCK-03] HG5585F QDMA 硬件转发缓冲（临时验证）
+# -----------------------------------------------------------------------------
+# 做什么：给 FiberHome HG5585F（CU/CT 共用 common.dtsi）补 qdma0-buf / qdma1-buf
+#         保留区，并绑到 &eth，使描述符从驱动默认 2048/引擎 提到 4096/引擎。
+# 依据：上游 v6.18 drivers/net/ethernet/airoha/airoha_eth.c 的
+#         airoha_qdma_init_hfwd_queues()：默认 num_desc = HW_DSCP_NUM (2048)，
+#         若 DTS 的 memory-region-names 里有 "qdma%d-buf"，则
+#         num_desc = div_u64(rmem->size, buf_size)，
+#         buf_size = QDMA0 2048 / QDMA1 1024 → 8 MiB + 4 MiB = 4096/引擎。
+# 地址依据：本机 /proc/iomem 实测两块区间落在 System RAM 内且空闲，
+#         且都低于内核解压窗 0x8a000000（0x87800000 / 0x89400000）。
+# 关闭：BLOCK_03_QDMA_BUF_ENABLE=false，或本行到 [BLOCK-03 END] 全部加 #
+# 回滚：删本块即可；源码树每次 CI 重新 clone，无残留
+# 性质：临时验证段。验证通过后应上移到 ponwrt 源码仓库，并删除本块。
+# =============================================================================
+BLOCK_03_QDMA_BUF_ENABLE=true
+
+if [ "$BLOCK_03_QDMA_BUF_ENABLE" = "true" ]; then
+  echo "==== [BLOCK-03] 注入 HG5585F QDMA 保留区 ===="
+
+  QDMA_DTSI="target/linux/airoha/dts/an7581-fiberhome-hg5585f-common.dtsi"
+
+  if [ ! -f "$QDMA_DTSI" ]; then
+    echo "::error::找不到 $QDMA_DTSI（ponwrt 板级文件改名了？）"
+    exit 1
+  fi
+
+  python3 - "$QDMA_DTSI" <<'PYEOF'
+import sys
+
+path = sys.argv[1]
+# newline="" 保留原始行尾，避免在 Windows 上被转成 CRLF（CI 是 Linux，但不留这种不确定性）
+src = open(path, encoding="utf-8", newline="").read()
+
+if "qdma0-buf" in src:
+    print("  ok  已有 qdma 保留区，跳过（幂等）")
+    sys.exit(0)
+
+NPU_ANCHOR = '&npu {\n\tstatus = "okay";\n};'
+ETH_ANCHOR = '&eth {\n\tstatus = "okay";\n};'
+
+if NPU_ANCHOR not in src:
+    print("::error::未找到 &npu { status = \"okay\"; } 锚点，DTS 结构已变", file=sys.stderr)
+    sys.exit(1)
+if ETH_ANCHOR not in src:
+    print("::error::未找到 &eth { status = \"okay\"; } 锚点，DTS 结构已变", file=sys.stderr)
+    sys.exit(1)
+
+QDMA_BLOCK = '''/*
+ * QDMA hardware-forwarding buffer profile, aligned with ZNXT ZN515XG-D.
+ * 4096 descriptors per engine: QDMA0 buf_size 2048 B -> 8 MiB,
+ * QDMA1 buf_size 1024 B -> 4 MiB. Placed below the kernel decompression
+ * window (0x8a000000) and clear of npu-pkt / npu-ba / npu-binary.
+ * Parent node's #address-cells/#size-cells/ranges come from
+ * an7581-npu-mt7916-wlan.dtsi (already included at the top of this file).
+ */
+&{/reserved-memory} {
+	qdma0_buf: qdma0-buf@87000000 {
+		no-map;
+		reg = <0x0 0x87000000 0x0 0x800000>;
+	};
+
+	qdma1_buf: qdma1-buf@89000000 {
+		no-map;
+		reg = <0x0 0x89000000 0x0 0x400000>;
+	};
+};'''
+
+ETH_NEW = '''&eth {
+\tstatus = "okay";
+\tmemory-region = <&qdma0_buf>, <&qdma1_buf>;
+\tmemory-region-names = "qdma0-buf", "qdma1-buf";
+};'''
+
+src = src.replace(ETH_ANCHOR, ETH_NEW, 1)
+src = src.replace(NPU_ANCHOR, NPU_ANCHOR + "\n\n" + QDMA_BLOCK, 1)
+open(path, "w", encoding="utf-8", newline="").write(src)
+print("  ok  qdma0-buf(8MiB@0x87000000) + qdma1-buf(4MiB@0x89000000) 已注入，&eth 已绑定")
+PYEOF
+
+  if [ $? -ne 0 ]; then
+    echo "::error::QDMA 保留区注入失败，拒绝编译"
+    exit 1
+  fi
+
+  # 自检：两个改动点必须都在，否则说明写入没生效
+  grep -q 'qdma0-buf@87000000' "$QDMA_DTSI" \
+    && echo "  ok  保留区节点已就位" \
+    || { echo "::error::保留区节点写入失败"; exit 1; }
+  grep -q 'memory-region-names = "qdma0-buf", "qdma1-buf"' "$QDMA_DTSI" \
+    && echo "  ok  &eth memory-region 绑定已就位" \
+    || { echo "::error::&eth 绑定写入失败"; exit 1; }
+
+  echo "==== [BLOCK-03] 完成 ===="
+fi
+# ------------------------------ [BLOCK-03 END] -------------------------------

@@ -1,0 +1,239 @@
+name: Cache Clean
+
+# =========================================================
+# 统一缓存与运行记录清理（完全自包含）
+#   - rollover : 每族仅留最新一代（默认，每周一 04:20 UTC 自动执行）
+#   - backup   : 只清 cache-backup Release 里的旧代资产
+#   - prefix   : 只删指定前缀下的缓存
+#   - all      : 删除全部缓存 + cache-backup Release（慎用）
+#   - runs     : 只清 Actions 构建历史，不动缓存与备份
+# =========================================================
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: '清理模式'
+        required: true
+        default: 'rollover'
+        type: choice
+        options:
+          - rollover
+          - backup
+          - prefix
+          - all
+          - runs
+      prefix:
+        description: 'mode=prefix 时要删的前缀（如 ponwrt-xxosdev-ponwrt-master-an7581-prebuilt）'
+        required: false
+        default: ''
+      workflow:
+        description: 'mode=runs 时要清的工作流文件名；填 all 表示全部工作流'
+        required: false
+        default: 'build-ponwrt.yml'
+      keep_runs:
+        description: 'mode=runs 时保留最近 N 次已完成运行（0=全清）'
+        required: false
+        default: '5'
+      cancel_running:
+        description: 'mode=runs 时是否先取消仍在运行/排队的构建'
+        required: false
+        default: false
+        type: boolean
+  schedule:
+    # 每周一 04:20 UTC（在 warm-cache 之后执行轮换）
+    - cron: '20 4 * * 1'
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  clean:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      CACHE_RELEASE: cache-backup
+      MODE: ${{ github.event.inputs.mode || 'rollover' }}
+      PREFIX: ${{ github.event.inputs.prefix || '' }}
+      WF: ${{ github.event.inputs.workflow || 'build-ponwrt.yml' }}
+      KEEP_RUNS: ${{ github.event.inputs.keep_runs || '5' }}
+      CANCEL_RUNNING: ${{ github.event.inputs.cancel_running || 'false' }}
+    steps:
+      - name: Show before
+        run: |
+          echo "===== 清理前 ====="
+          gh cache list -R "$GITHUB_REPOSITORY" --limit 200 \
+            --json key,sizeInBytes,createdAt \
+            --jq 'sort_by(.createdAt) | reverse | .[]
+                  | "\(.createdAt[0:16]) \(.sizeInBytes/1048576|floor)MB \(.key)"'
+          gh cache list -R "$GITHUB_REPOSITORY" --limit 200 --json sizeInBytes \
+            --jq '"总占用 \(([.[].sizeInBytes] | add // 0) / 1048576 | floor) MB"'
+
+      - name: Clean
+        run: |
+          set -uo pipefail
+          DELETED=0; FAILED=0; SKIPPED=0
+
+          case "$MODE" in
+            all)
+              echo "=== 模式 all：删除全部缓存与 Release 备份 ==="
+              gh cache list -R "$GITHUB_REPOSITORY" --limit 200 --json id,key \
+                --jq '.[] | [.id,.key] | @tsv' |
+              while IFS=$'\t' read -r id key; do
+                [ -n "${id:-}" ] || continue
+                gh cache delete "$id" -R "$GITHUB_REPOSITORY" 2>/dev/null \
+                  && echo " ✅ $key" \vert{}\vert{} echo " ⚠️ $key"
+              done
+
+              if gh release view "$CACHE_RELEASE" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+                gh release delete "$CACHE_RELEASE" -R "$GITHUB_REPOSITORY" -y --cleanup-tag \
+                  && echo " ✅ 已删除 release $CACHE_RELEASE" \
+                  || echo " ⚠️ 删除 release 失败"
+              fi
+              ;;
+
+            backup)
+              echo "=== 模式 backup：清理 Release 备份，每前缀留最新一代（同提交优先完整版）==="
+              if ! gh release view "$CACHE_RELEASE" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+                echo "（release $CACHE_RELEASE 不存在）"; exit 0
+              fi
+
+              gh release view "$CACHE_RELEASE" -R "$GITHUB_REPOSITORY" --json assets -q '
+                .assets
+                | map(select(.name | startswith("ponwrt-") and endswith(".tzst")))
+                | group_by(.name | sub("\\.tzst$"; "") | sub("-early$"; "") \vert{} sub("-[0-9a-f]{7,40}$"; ""))
+                | map(
+                    (sort_by(.createdAt) | reverse) as $g
+                    | ($g[0].name | sub("-early\\.tzst$"; ".tzst")) as $latest_full
+                    | (($g \vert{} map(select(.name ==$latest_full)) | first) // $g[0]).name as$keep
+                    | $g[] \vert{} select(.name !=$keep) | .name
+                  )
+                | .[]
+              ' > del_assets.txt
+
+              if [ ! -s del_assets.txt ]; then
+                echo "Release 备份无旧代资产需要清理"; exit 0
+              fi
+
+              while IFS= read -r name; do
+                [ -n "$name" ] || continue
+                echo " 🗑 $name"
+                gh release delete-asset "$CACHE_RELEASE" "$name" \
+                  -R "$GITHUB_REPOSITORY" -y 2>/dev/null \vert{}\vert{} echo " ⚠️ 删除失败 $name"
+              done < del_assets.txt
+              ;;
+
+            prefix)
+              [ -n "$PREFIX" ] || { echo "::error::mode=prefix 必须填 prefix"; exit 1; }
+              echo "=== 模式 prefix：删除 ${PREFIX}* ==="
+              gh cache list -R "$GITHUB_REPOSITORY" --limit 200 --key "$PREFIX" \
+                --json id,key --jq '.[] | [.id,.key] | @tsv' |
+              while IFS=$'\t' read -r id key; do
+                [ -n "${id:-}" ] || continue
+                gh cache delete "$id" -R "$GITHUB_REPOSITORY" 2>/dev/null \
+                  && echo " ✅ $key" \vert{}\vert{} echo " ⚠️ $key"
+              done
+              ;;
+
+            runs)
+              echo "=== 模式 runs：清理构建历史（workflow=$WF，保留最近 $KEEP_RUNS 次已完成运行）==="
+              case "$KEEP_RUNS" in
+                ''|*[!0-9]*) echo "::error::keep_runs 必须是非负整数"; exit 1 ;;
+              esac
+
+              WF_ARGS=()
+              [ "$WF" != "all" ] && WF_ARGS=(--workflow "$WF")
+
+              gh run list -R "$GITHUB_REPOSITORY" "${WF_ARGS[@]}" --limit 1000 \
+                --json databaseId,createdAt,status,conclusion,workflowName \
+                --jq 'sort_by(.createdAt) | reverse | .[]
+                      | [.databaseId, .createdAt, .status, (.conclusion // ""), (.workflowName // "")] | @tsv' \
+                > runs.tsv
+
+              IDX=0
+              while IFS=$'\t' read -r id created status conclusion wfname; do
+                [ -n "${id:-}" ] || continue
+                FORCE=0
+                [ "$id" = "${GITHUB_RUN_ID:-}" ] && continue
+
+                if [ "$status" != "completed" ]; then
+                  if [ "$CANCEL_RUNNING" != "true" ]; then
+                    SKIPPED=$((SKIPPED+1)); continue
+                  fi
+                  gh run cancel "$id" -R "$GITHUB_REPOSITORY" --force >/dev/null 2>&1 || true
+                  st=unknown
+                  for _ in $(seq 1 12); do
+                    st=$(gh run view "$id" -R "$GITHUB_REPOSITORY" --json status -q .status 2>/dev/null || echo unknown)
+                    [ "$st" = "completed" ] && break
+                    sleep 5
+                  done
+                  [ "$st" = "completed" ] \vert{}\vert{} { SKIPPED=$((SKIPPED+1)); continue; }
+                  FORCE=1
+                fi
+
+                if [ "$FORCE" = "0" ]; then
+                  IDX=$((IDX+1))
+                  if [ "$IDX" -le "$KEEP_RUNS" ]; then
+                    echo " ✅ 保留 #$IDX $id${created:0:16} ${conclusion:-$status}"
+                    continue
+                  fi
+                fi
+
+                if gh api --method DELETE "repos/$GITHUB_REPOSITORY/actions/runs/$id" >/dev/null 2>&1; then
+                  echo " 🗑 $id${created:0:16} ${conclusion:-$status}"
+                  DELETED=$((DELETED+1))
+                else
+                  FAILED=$((FAILED+1))
+                fi
+              done < runs.tsv
+              echo "删除 $DELETED 个，跳过 $SKIPPED 个，失败 $FAILED 个"
+              ;;
+
+            *)
+              echo "=== 模式 rollover：每族只留最新一代（含 dl，同提交优先完整版）==="
+              gh cache list -R "$GITHUB_REPOSITORY" --limit 200 --json id,key,createdAt > all.json
+
+              jq -r '
+                [ .[] | select(.key | startswith("ponwrt-")) ]
+                | group_by(.key
+                    | sub("-early$"; "")
+                    | sub("-[0-9a-f]{7,40}$"; "")
+                    | sub("-[0-9]{6}$"; ""))
+                | map(
+                    (sort_by(.createdAt) | reverse) as $g
+                    | ($g[0].key | sub("-early$"; "")) as $latest_base
+                    | (($g \vert{} map(select(.key ==$latest_base)) | first) // $g[0]).id as$keep
+                    | $g[] \vert{} select(.id !=$keep)
+                  )
+                | .[]
+                | [.id, .key] | @tsv
+              ' all.json > del.tsv
+
+              if [ ! -s del.tsv ]; then
+                echo "没有需要清理的旧代"; exit 0
+              fi
+              while IFS=$'\t' read -r id key; do
+                [ -n "${id:-}" ] || continue
+                if gh cache delete "$id" -R "$GITHUB_REPOSITORY" 2>/dev/null; then
+                  echo " ✅ $key"; DELETED=$((DELETED+1))
+                else
+                  echo " ⚠️ $key"; FAILED=$((FAILED+1))
+                fi
+              done < del.tsv
+              echo "删除 $DELETED 个，失败 $FAILED 个"
+              ;;
+          esac
+
+      - name: Show after
+        if: always()
+        run: |
+          {
+            echo "### 缓存清理（mode=$MODE）"
+            echo '```text'
+            gh cache list -R "$GITHUB_REPOSITORY" --limit 200 \
+              --json key,sizeInBytes,createdAt \
+              --jq 'sort_by(.createdAt) | reverse | .[]
+                    | "\(.createdAt) \(.sizeInBytes/1048576|floor)MB \(.key)"'
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

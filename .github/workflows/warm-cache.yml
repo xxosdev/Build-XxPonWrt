@@ -1,0 +1,374 @@
+name: Warm Build Cache
+
+# =========================================================
+# 预热工具链缓存（支持双源码仓库，Key 算法与 build-ponwrt.yml 完全一致）
+# =========================================================
+
+on:
+  workflow_dispatch:
+    inputs:
+      source:
+        description: '预热哪个源码仓库（需与主编译所选仓库一致）'
+        required: true
+        default: 'xxosdev/ponwrt'
+        type: choice
+        options:
+          - xxosdev/ponwrt
+          - pbs05/ponwrt
+      branch:
+        description: 'ponwrt 源码分支'
+        required: true
+        default: 'master'
+      soc:
+        description: '预热哪个 SoC（同 SoC 下所有机型共用一份缓存）'
+        required: true
+        default: 'an7581'
+        type: choice
+        options:
+          - 'an7581'
+          - 'an7583'
+          - 'an7581和an7583'
+      prebuilt_host:
+        description: 'host 侧 Go/Rust/LLVM 模式（需与主流程一致）'
+        required: false
+        default: '预编译'
+        type: choice
+        options:
+          - '预编译'
+          - '源码编'
+          - '预编译和源码编'
+      force:
+        description: '忽略已有缓存，强制重编'
+        required: false
+        default: 'false'
+        type: choice
+        options:
+          - 'false'
+          - 'true'
+      release_backup:
+        description: '同时备份一份到 cache-backup Release'
+        required: false
+        default: 'true'
+        type: choice
+        options:
+          - 'true'
+          - 'false'
+  schedule:
+    # 每周一 03:17 UTC 自动预热/保活默认主仓库（xxosdev/ponwrt）
+    - cron: '17 3 * * 1'
+
+permissions:
+  contents: write
+  actions: write
+
+env:
+  BUILD_ROOT: /workdir
+  CACHE_ROOT: /workdir/openwrt
+  CACHE_RELEASE: cache-backup
+  SOURCE: ${{ github.event.inputs.source || 'xxosdev/ponwrt' }}
+  REPO_URL: ${{ github.event.inputs.source == 'pbs05/ponwrt' && 'https://github.com/pbs05/ponwrt' || 'https://github.com/xxosdev/ponwrt' }}
+  REPO_BRANCH: ${{ github.event.inputs.branch || 'master' }}
+  DIY_P1_SH: diy-part1.sh
+  IGNORE_CACHE: ${{ github.event.inputs.force == 'true' && 'true' || 'false' }}
+  RELEASE_BACKUP: ${{ github.event.inputs.release_backup == 'false' && 'false' || 'true' }}
+  TZ: Asia/Shanghai
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.matrix.outputs.matrix }}
+    steps:
+      - name: Build matrix
+        id: matrix
+        run: |
+          SOC_IN="${{ github.event.inputs.soc }}"
+          MODE_IN="${{ github.event.inputs.prebuilt_host }}"
+
+          [ -z "$SOC_IN" ]  && SOC_IN='an7581和an7583'
+          [ -z "$MODE_IN" ] && MODE_IN='预编译'
+
+          case "$MODE_IN" in
+            '源码编'|false|source)       HM='["source"]' ;;
+            '预编译和源码编'|both)        HM='["prebuilt","source"]' ;;
+            *)                            HM='["prebuilt"]' ;;
+          esac
+
+          case "$SOC_IN" in
+            an7581) LIST='["an7581"]' ;;
+            an7583) LIST='["an7583"]' ;;
+            *)      LIST='["an7581","an7583"]' ;;
+          esac
+
+          echo "matrix={\"soc\":$LIST,\"host_mode\":$HM}" >> "$GITHUB_OUTPUT"
+          echo "仓库: ${SOURCE} | SoC: $LIST | Host模式: $HM"
+
+  build:
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    strategy:
+      matrix: ${{ fromJson(needs.prepare.outputs.matrix) }}
+      fail-fast: false
+      max-parallel: 2
+    env:
+      SOC: ${{ matrix.soc }}
+      HOST_MODE: ${{ matrix.host_mode }}
+      PREBUILT_HOST: ${{ matrix.host_mode == 'prebuilt' && 'true' || 'false' }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Free disk space & init build environment
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/lib/jvm \
+            /usr/local/share/powershell /usr/share/swift 2>/dev/null || true
+          sudo docker image prune --all --force 2>/dev/null || true
+
+          sudo swapoff -a 2>/dev/null || true
+          sudo rm -f /swapfile
+          sudo fallocate -l 8G /swapfile
+          sudo chmod 600 /swapfile
+          sudo mkswap /swapfile && sudo swapon /swapfile
+
+          sudo -E apt-get -yqq update
+          sudo -E apt-get -yqq install build-essential clang llvm dwarves \
+            libssl-dev libelf-dev libffi-dev pkg-config bc flex bison \
+            python3 python3-setuptools xz-utils tar unzip zip zstd \
+            dos2unix ccache gettext rsync file wget curl git subversion 2>/dev/null || true
+
+          if [ "${PREBUILT_HOST}" = "true" ]; then
+            sudo -E apt-get -yqq install golang-go rustup libclang-dev libbpf-dev lld 2>/dev/null || true
+            if command -v rustup >/dev/null 2>&1; then
+              rustup toolchain install stable --profile minimal 2>/dev/null || true
+              rustup default stable 2>/dev/null || true
+              rustup target add aarch64-unknown-linux-musl 2>/dev/null || true
+            fi
+          fi
+
+          if [ -x "$GITHUB_WORKSPACE/scripts/init_build_environment.sh" ]; then
+            bash "$GITHUB_WORKSPACE/scripts/init_build_environment.sh" || true
+          else
+            sudo bash -c 'bash <(curl -sL https://build-scripts.immortalwrt.org/init_build_environment.sh)' || true
+          fi
+
+          sudo -E apt-get -yqq autoremove --purge
+          sudo -E apt-get -yqq clean
+          sudo -E timedatectl set-timezone "$TZ"
+
+          sudo mkdir -p /workdir
+          sudo chown "$USER":"$USER" /workdir
+
+      - name: Clone source code & compute cache key
+        id: cache-key
+        run: |
+          cd "$BUILD_ROOT"
+          git clone "$REPO_URL" -b "$REPO_BRANCH" --single-branch --depth=1 openwrt
+          ln -sf "$CACHE_ROOT" "$GITHUB_WORKSPACE/openwrt"
+
+          cd "$CACHE_ROOT"
+          mkdir -p .ccache
+          COMMIT=$(git rev-parse --short=12 HEAD)
+          SOURCE_SLUG=$(printf '%s' "${SOURCE}" | tr -c 'A-Za-z0-9._-' '-' | sed 's/^-//; s/-$//')
+          BRANCH_SLUG=$(printf '%s' "${REPO_BRANCH}" | tr -c 'A-Za-z0-9._-' '-' | sed 's/^-//; s/-$//')
+
+          CACHE_PREFIX="ponwrt-${SOURCE_SLUG}-${BRANCH_SLUG}-${SOC}-${HOST_MODE}"
+          CACHE_KEY="${CACHE_PREFIX}-${COMMIT}"
+
+          echo "CACHE_PREFIX=${CACHE_PREFIX}" >> "$GITHUB_OUTPUT"
+          echo "CACHE_KEY=${CACHE_KEY}" >> "$GITHUB_OUTPUT"
+          echo "source: ${SOURCE} | commit: ${COMMIT} | key: ${CACHE_KEY}"
+
+      - name: Restore build cache
+        id: cache-restore
+        if: env.IGNORE_CACHE != 'true'
+        uses: actions/cache/restore@v5
+        with:
+          key: ${{ steps.cache-key.outputs.CACHE_KEY }}
+          restore-keys: ${{ steps.cache-key.outputs.CACHE_PREFIX }}-
+          path: |
+            ${{ env.CACHE_ROOT }}/.ccache
+            ${{ env.CACHE_ROOT }}/staging_dir/host*
+            ${{ env.CACHE_ROOT }}/staging_dir/tool*
+
+      - name: Restore cache from Release backup
+        id: release-restore
+        if: >-
+          env.IGNORE_CACHE != 'true'
+          && env.RELEASE_BACKUP == 'true'
+          && steps.cache-restore.outputs.cache-matched-key == ''
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cd "$CACHE_ROOT"
+          PREFIX="${{ steps.cache-key.outputs.CACHE_PREFIX }}"
+          gh release view "$CACHE_RELEASE" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || {
+            echo "restored=false" >> "$GITHUB_OUTPUT"; exit 0;
+          }
+
+          ASSET=$(gh release view "$CACHE_RELEASE" --repo "$GITHUB_REPOSITORY" --json assets -q "
+            [.assets[] | select(.name | startswith(\"${PREFIX}-\") and endswith(\".tzst\"))]
+            | sort_by(.createdAt) | reverse
+            | ((map(select(.name | endswith(\"-early.tzst\") | not)) | first) // first)
+            | .name // empty
+          " 2>/dev/null || true)
+
+          if [ -z "$ASSET" ]; then
+            echo "restored=false" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+
+          command -v unzstd >/dev/null 2>&1 || sudo -E apt-get -yqq install zstd >/dev/null 2>&1 || true
+          if gh release download "$CACHE_RELEASE" --repo "$GITHUB_REPOSITORY" -p "$ASSET" -D . \
+             && (tar -I unzstd -xf "./$ASSET" || tar -xf "./$ASSET"); then
+            rm -f "./$ASSET"
+            echo "restored=true" >> "$GITHUB_OUTPUT"
+            echo "restored_key=${ASSET%.tzst}" >> "$GITHUB_OUTPUT"
+            echo "✅ 已从 Release 备份恢复: $ASSET"
+          else
+            rm -f "./$ASSET"
+            echo "restored=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Update feeds & load SoC base config
+        if: >-
+          env.IGNORE_CACHE == 'true'
+          || (steps.cache-restore.outputs.cache-matched-key == ''
+              && steps.release-restore.outputs.restored != 'true')
+        run: |
+          cd "$CACHE_ROOT"
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+          if [ -f "$GITHUB_WORKSPACE/$DIY_P1_SH" ]; then
+            chmod +x "$GITHUB_WORKSPACE/$DIY_P1_SH"
+            "$GITHUB_WORKSPACE/$DIY_P1_SH" || true
+          fi
+
+          if [ -f "configs/${SOC}.config" ]; then
+            cp "configs/${SOC}.config" .config
+          elif [ -e "$GITHUB_WORKSPACE/configs/${SOC}.config" ]; then
+            cp "$GITHUB_WORKSPACE/configs/${SOC}.config" .config
+          else
+            echo "::error::找不到 ${SOC}.config"; exit 1
+          fi
+          sed -i '/CONFIG_TARGET_DEVICE_/d; /^CONFIG_TARGET_MULTI_PROFILE=/d' .config
+
+          if [ "${PREBUILT_HOST}" = "true" ]; then
+            if command -v go >/dev/null 2>&1; then
+              echo "CONFIG_GOLANG_EXTERNAL_BOOTSTRAP_ROOT=\"$(go env GOROOT)\"" >> .config
+            fi
+            if command -v clang >/dev/null 2>&1 && command -v llvm-strip >/dev/null 2>&1; then
+              sed -i '/CONFIG_BPF_TOOLCHAIN_/d' .config
+              echo "CONFIG_BPF_TOOLCHAIN_HOST=y" >> .config
+            fi
+          fi
+
+          set -o pipefail
+          make defconfig 2>&1 | tail -20
+
+      - name: Download & build tools + toolchain
+        id: toolchain
+        if: >-
+          env.IGNORE_CACHE == 'true'
+          || (steps.cache-restore.outputs.cache-matched-key == ''
+              && steps.release-restore.outputs.restored != 'true')
+        run: |
+          cd "$CACHE_ROOT"
+          for i in 1 2 3; do
+            make tools/download toolchain/download -j8 && break
+            sleep 5
+          done
+          find dl -size -1024c -type f -exec rm -f {} \; 2>/dev/null || true
+
+          make tools/install -j"$(nproc)" || make tools/install -j1 V=s || { echo "::error::tools 编译失败"; exit 1; }
+          make toolchain/install -j"$(nproc)" || make toolchain/install -j1 V=s || { echo "::error::toolchain 编译失败"; exit 1; }
+          mkdir -p tmp && echo 1 > tmp/.build
+
+      - name: Build host go/rust from source (source mode only)
+        id: host-src
+        if: >-
+          env.PREBUILT_HOST != 'true'
+          && steps.toolchain.outcome == 'success'
+        timeout-minutes: 200
+        run: |
+          cd "$CACHE_ROOT"
+          for p in golang-bootstrap golang rust; do
+            rel=$(find -L package -maxdepth 4 -type d -name "$p" 2>/dev/null | head -1)
+            [ -z "$rel" ] && continue
+            echo "===== make $rel/host/compile ====="
+            make "$rel/download" >/dev/null 2>&1 || true
+            make "$rel/host/compile" -j"$(nproc)" || make "$rel/host/compile" -j1 V=s || \
+              echo "::warning::$p host 编译失败（其余继续）"
+          done
+
+          if [ -d build_dir ]; then
+            find build_dir/host build_dir/hostpkg -maxdepth 3 -type f \
+              \( -name '.prepared*' -o -name '.configured*' -o -name '.built*' -o -name '.quilt_*' \) \
+              2>/dev/null > /tmp/host-stamps.list || true
+            [ -s /tmp/host-stamps.list ] && tar -czf staging_dir/host/.host-stamps.tar.gz -T /tmp/host-stamps.list
+          fi
+
+      - name: Save warmed cache to actions/cache
+        if: >-
+          success()
+          && steps.cache-restore.outputs.cache-matched-key == ''
+          && (steps.toolchain.outcome == 'success' || steps.release-restore.outputs.restored == 'true')
+        uses: actions/cache/save@v5
+        continue-on-error: true
+        with:
+          key: ${{ steps.release-restore.outputs.restored == 'true' && steps.release-restore.outputs.restored_key || format('{0}-early', steps.cache-key.outputs.CACHE_KEY) }}
+          path: |
+            ${{ env.CACHE_ROOT }}/.ccache
+            ${{ env.CACHE_ROOT }}/staging_dir/host*
+            ${{ env.CACHE_ROOT }}/staging_dir/tool*
+
+      - name: Save warmed cache to Release backup
+        if: >-
+          env.RELEASE_BACKUP == 'true'
+          && success()
+          && steps.toolchain.outcome == 'success'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cd "$CACHE_ROOT"
+          TARBALL="${{ steps.cache-key.outputs.CACHE_KEY }}-early.tzst"
+          PREFIX="${{ steps.cache-key.outputs.CACHE_PREFIX }}"
+
+          command -v zstd >/dev/null 2>&1 || sudo -E apt-get -yqq install zstd >/dev/null 2>&1 || true
+          tar -I "zstd -T0 -3" -cf "$TARBALL" .ccache staging_dir/host* staging_dir/tool*
+          SZ=$(stat -c%s "$TARBALL")
+          [ "$SZ" -le 2000000000 ] || { rm -f "$TARBALL"; exit 0; }
+
+          gh release view "$CACHE_RELEASE" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
+            gh release create "$CACHE_RELEASE" --repo "$GITHUB_REPOSITORY" \
+              --title "Build Cache Backup" \
+              --notes "构建缓存的长期备份，请勿手动删除。" --latest=false || true
+
+          gh release upload "$CACHE_RELEASE" "$TARBALL" --repo "$GITHUB_REPOSITORY" --clobber
+          gh release view "$CACHE_RELEASE" --repo "$GITHUB_REPOSITORY" \
+            --json assets -q ".assets[] | select(.name | startswith(\"${PREFIX}-\")) | .name" 2>/dev/null \
+            | grep -vx "$TARBALL" \
+            | while read -r old; do
+                gh release delete-asset "$CACHE_RELEASE" "$old" --repo "$GITHUB_REPOSITORY" -y 2>/dev/null || true
+              done
+          rm -f "$TARBALL"
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### Warm Cache — ${SOURCE} / ${{ matrix.soc }} / ${{ matrix.host_mode }}"
+            echo "- 目标 Key: \`${{ steps.cache-key.outputs.CACHE_KEY }}\`"
+            echo "- actions/cache 命中: ${{ steps.cache-restore.outputs.cache-matched-key || '无' }}"
+            echo "- Release 恢复: ${{ steps.release-restore.outputs.restored \vert{}\vert{} 'false' }} (${{ steps.release-restore.outputs.restored_key || '无' }})"
+            echo "- 重新编译工具链: $([ "${{ steps.toolchain.outcome }}" = "success" ] && echo '是' || echo '否')"
+          } >> "$GITHUB_STEP_SUMMARY"

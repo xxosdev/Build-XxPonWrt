@@ -34,7 +34,7 @@ env:
   # 关掉某个 BLOCK 时，这里同步改成 'false'，对应的门禁/核验会自动跳过
   # 注意：WED/NPU 已内置在 ponwrt 源码（990-01/990-02 与 mt76 的 130~134），
   #       CI 侧不再注入补丁，因此没有对应开关。
-  ENABLE_PPE_STATS: 'true'   # BLOCK-01：内核每流统计槽 + 992 探针补丁
+  ENABLE_PPE_STATS: 'true'   # BLOCK-01：内核每流统计槽 + 996 探针补丁
   ENABLE_OAF_LITE: 'true'    # BLOCK-02：luci-app-oaf-lite
 
 on:
@@ -422,16 +422,26 @@ jobs:
               || { echo "::error::target/linux/airoha/${SOC}/config-6.18 里 FLOW_STATS 没打开（BLOCK-01 失败？）"; exit 1; }
             echo "✅ FLOW_STATS 源级已打开（编译后还有成品核验）"
 
-            # 992 探针补丁（7581 先试 NPU）必须已就位且自带回退分支。
+            # 996 探针补丁（7581 先试 NPU）必须已就位且自带回退分支。
             # 少了回退分支，NPU 初始化失败就是断网而不是「与今天一样」，
             # 这个前提不能靠人记，靠这里卡住。
-            P992=$(ls target/linux/airoha/patches-6.18/992-*.patch 2>/dev/null | head -1)
-            if [ -n "$P992" ]; then
-              grep -q "fallback to CPU direct init" "$P992" \
-                || { echo "::error::$P992 缺回退分支，拒绝继续编译"; exit 1; }
-              echo "✅ 992 探针补丁已就位：$(basename "$P992")"
+            #
+            # 序号必须是 996：源码自带 992-net-airoha-wed-fix-6.18.60-adaptations.patch，
+            # 本探针 2026-11-30 之前也叫 992，跟源码撞号。若这里仍按 992-*.patch 去
+            # glob，匹配到的是源码那一个（它当然没有回退分支），门禁会误报
+            # 「缺回退分支」把整个构建拦下来 —— 2026-12-01 真踩过。
+            P996=$(ls target/linux/airoha/patches-6.18/996-*.patch 2>/dev/null | head -1)
+            if [ -n "$P996" ]; then
+              grep -q "fallback to CPU direct init" "$P996" \
+                || { echo "::error::$P996 缺回退分支，拒绝继续编译"; exit 1; }
+              echo "✅ 996 探针补丁已就位：$(basename "$P996")"
             else
-              echo "::warning::patches-6.18 里没有 992（BLOCK_01_APPLY_PATCH=false？）"
+              # 旧名残留会被 quilt 无条件捡走，必须先清掉
+              if ls target/linux/airoha/patches-6.18/992-net-airoha-ppe-npu-path-probe-*.patch >/dev/null 2>&1; then
+                echo "::error::patches-6.18 里残留旧名 992-net-airoha-ppe-npu-path-probe-*.patch（与源码 992 撞号），请删除"
+                exit 1
+              fi
+              echo "::warning::patches-6.18 里没有 996（BLOCK_01_APPLY_PATCH=false？）"
             fi
           fi
 
@@ -456,7 +466,7 @@ jobs:
       # =========================================================
       # 为什么加这道：target/linux 的补丁是在整机 make 里才打上的，而整机 make
       #   前面得先编完 tools + toolchain（实测 ~25 分钟）。补丁只要错一个 hunk，
-      #   也得等 25 分钟才知道 —— 2026-11-30 那次 992 报 "Hunk #2 FAILED at
+      #   也得等 25 分钟才知道 —— 2026-11-30 那次内核补丁报 "Hunk #2 FAILED at
       #   1912" 就白等了半小时。这里提前单独跑 prepare，2 分钟内出结论。
       # 判失败只认补丁特征（Hunk/FAILED/.rej）：prepare 也可能因为缺依赖返回
       #   非零，那种情况只告警不阻断，免得预检自己变成新的阻塞点。
@@ -830,21 +840,21 @@ jobs:
               echo "::error::内核 .config 里 FLOW_STATS 未生效（Kconfig 依赖被裁？）"
               FAIL=1
             fi
-            # 5) 992 探针补丁真的参与了编译（不是放进去没打上）
+            # 5) 996 探针补丁真的参与了编译（不是放进去没打上）
             #    两个判据：.o 比补丁新 + .o 里有探针的回退分支字符串。
             #    只看其中一个都不够：补丁放晚了两者都可能成立，补丁打失败
             #    时 OpenWrt 会直接报错，所以这里主要防「文件名对了但内容被裁」。
             PPE_O=$(ls build_dir/target-*/linux-*/linux-*/drivers/net/ethernet/airoha/airoha_ppe.o 2>/dev/null | head -1)
-            P992_B=$(ls target/linux/airoha/patches-6.18/992-*.patch 2>/dev/null | head -1)
+            P996_B=$(ls target/linux/airoha/patches-6.18/996-*.patch 2>/dev/null | head -1)
             if [ -z "$PPE_O" ]; then
-              echo "::warning::找不到 airoha_ppe.o，跳过 992 编入核验"
-            elif [ -n "$P992_B" ] && [ "$PPE_O" -ot "$P992_B" ]; then
-              echo "::error::airoha_ppe.o 比 992 补丁旧，补丁没参与编译"
+              echo "::warning::找不到 airoha_ppe.o，跳过 996 编入核验"
+            elif [ -n "$P996_B" ] && [ "$PPE_O" -ot "$P996_B" ]; then
+              echo "::error::airoha_ppe.o 比 996 补丁旧，补丁没参与编译"
               FAIL=1
             elif grep -qa "fallback to CPU direct init" "$PPE_O"; then
-              echo "✅ airoha_ppe.o 含探针回退分支（992 已编入）"
+              echo "✅ airoha_ppe.o 含探针回退分支（996 已编入）"
             else
-              echo "::error::airoha_ppe.o 里没有探针字符串，992 未生效"
+              echo "::error::airoha_ppe.o 里没有探针字符串，996 未生效"
               FAIL=1
             fi
           fi

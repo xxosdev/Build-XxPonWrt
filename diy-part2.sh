@@ -421,9 +421,13 @@ echo "🎉 diy-part2.sh 执行完毕"
 # =============================================================================
 # [BLOCK-01] PPE 每流硬件统计
 # -----------------------------------------------------------------------------
-# 做什么：打开内核每流统计槽（FLOW_STATS）+ 打 992 探针补丁
+# 做什么：打开内核每流统计槽（FLOW_STATS）+ 打 996 探针补丁
 # 为什么：AN7581 在 991 直编补丁下 stats_update 被 `&& npu` 短路，统计恒 0；
-#        992 让 7581 先请 NPU 编程 PPE，失败原路回退到直编
+#        996 让 7581 先请 NPU 编程 PPE，失败原路回退到直编
+# 命名史：本探针原名 992-*，与 ponwrt 源码自带的
+#        992-net-airoha-wed-fix-6.18.60-adaptations.patch 撞号，2026-11-30 改为 996-*。
+#        撞号后果很实在：源码那个 992 当然没有回退分支，门禁按 992-* 去 glob
+#        就会抓到它并误报「缺回退分支」。改号后两边各归各位。
 # 副作用：PPE SRAM 流表 8192 → 4096/颗（每流统计槽占用另一半 SRAM）
 # 关闭：BLOCK_01_PPE_STATS_ENABLE=false，或本行到 [BLOCK-01 END] 全部加 #
 # 回滚：删本块 + 删 features/ppe-stats/ 目录
@@ -460,23 +464,29 @@ if [ "$BLOCK_01_PPE_STATS_ENABLE" = "true" ]; then
   BLOCK_01_APPLY_PATCH=true
   if [ "$BLOCK_01_APPLY_PATCH" = "true" ]; then
     PDIR="target/linux/airoha/patches-6.18"
-    P0="$GITHUB_WORKSPACE/features/ppe-stats/patches/992-net-airoha-ppe-npu-path-probe-for-AN7581.patch"
+    P0="$GITHUB_WORKSPACE/features/ppe-stats/patches/996-net-airoha-ppe-npu-path-probe-for-AN7581.patch"
     if [ ! -f "$P0" ]; then
       echo "::error::BLOCK_01_APPLY_PATCH=true 但找不到 $P0"
       exit 1
     fi
-    # 992 依赖 991 提供的 airoha_ppe_use_cpu_init() 和 hw_initialized 字段。
-    # 991 是 ADD_MT76_WED 那段注入的；那段被关掉时这里必须停手，否则补丁打不上。
+    # 996 依赖 991 提供的 airoha_ppe_use_cpu_init() 和 hw_initialized 字段。
+    # 991 现由 ponwrt 源码内置（22242b0），不再由 CI 注入；这里只做存在性校验。
     if ! grep -qs "airoha_ppe_use_cpu_init" "$PDIR"/991-*.patch; then
-      echo "::error::$PDIR 里没有 991（ADD_MT76_WED 被关了？），992 无处可打"
+      echo "::error::$PDIR 里没有 991（源码被回退了？），996 无处可打"
+      exit 1
+    fi
+    # 序号撞车防线：源码自带 992-net-airoha-wed-fix-6.18.60-adaptations.patch，
+    # 本探针改名 996 就是为了避免两个 992-* 同时进 quilt 目录。
+    if [ -f "$PDIR/992-net-airoha-ppe-npu-path-probe-for-AN7581.patch" ]; then
+      echo "::error::$PDIR 里残留旧名 992 探针（会与源码 992 撞号），请删除后重跑"
       exit 1
     fi
     mkdir -p "$PDIR"
     cp "$P0" "$PDIR/"
     # 自检「失败原路回退」这个前提还在，否则探针一挂就是断网而不是退化
-    grep -qs "fallback to CPU direct init" "$PDIR"/992-*.patch \
-      && echo "  ok  992 探针补丁已就位（带回退分支）" \
-      || { echo "::error::992 补丁缺回退分支，拒绝编译"; exit 1; }
+    grep -qs "fallback to CPU direct init" "$PDIR"/996-*.patch \
+      && echo "  ok  996 探针补丁已就位（带回退分支）" \
+      || { echo "::error::996 补丁缺回退分支，拒绝编译"; exit 1; }
   fi
 
   echo "==== [BLOCK-01] 完成 ===="

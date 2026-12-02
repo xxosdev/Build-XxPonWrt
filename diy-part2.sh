@@ -617,3 +617,60 @@ PYEOF
   echo "==== [BLOCK-03] 完成 ===="
 fi
 # ------------------------------ [BLOCK-03 END] -------------------------------
+
+# =============================================================================
+# [BLOCK-04] MT7916 98K 双核 5 GHz RX 路径（WiFi 上行瓶颈修复，临时验证）
+# -----------------------------------------------------------------------------
+# 做什么：把 995-02 补丁塞进 patches-6.18，让 NPU 在初始化 reserved-memory 之后
+#         向固件发 WLAN_FUNC_SET_WAIT_FAST_FLAG=1（SET 处理器 17），
+#         启动 98K 固件里 npu_offload_5G_2 那个第二级 5 GHz RX（core 2）。
+# 解决什么：npu_enable=1 时 WiFi 上行被 98K RX-only 单核路径卡在 370~470 Mbit/s，
+#         与 QDMA 描述符数量无关（BLOCK-03 已排除）。这正是「测速上不去」的原因。
+# 副作用：固件有模块参数，`airoha_npu.wifi_fast_flag=0` 可退回单核行为。
+# 依赖：994（提供 npu->mt7916_rx_only）、995-net（mailbox 顺序）、
+#       WLAN_FUNC_SET_WAIT_FAST_FLAG 在 include/linux/soc/airoha/airoha_offload.h。
+# 关闭：BLOCK_04_NPU_FAST_FLAG=false，或本行到 [BLOCK-04 END] 全部加 #
+# 回滚：删本块 + 删 features/npu-fast-flag/
+# 性质：临时验证段。验证通过后应上移到 ponwrt 源码仓库，并删除本块。
+# 来源：Enceka/ponwrt wifi/custom-instructions 的 ee1c06ed6
+# =============================================================================
+BLOCK_04_NPU_FAST_FLAG=true
+
+if [ "$BLOCK_04_NPU_FAST_FLAG" = "true" ]; then
+  echo "==== [BLOCK-04] 打开 MT7916 双核 5 GHz RX ===="
+
+  PDIR="target/linux/airoha/patches-6.18"
+  P0="$GITHUB_WORKSPACE/features/npu-fast-flag/patches/995-02-net-airoha-npu-start-the-mt7916-dual-core-5ghz-rx.patch"
+
+  if [ ! -f "$P0" ]; then
+    echo "::error::BLOCK_04_NPU_FAST_FLAG=true 但找不到 $P0"
+    exit 1
+  fi
+
+  # 994 提供 npu->mt7916_rx_only，缺了它补丁编不过
+  if ! grep -qs "mt7916_rx_only" "$PDIR"/994-*.patch; then
+    echo "::error::$PDIR 里没有 994（mt7916_rx_only 缺失），995-02 无处可落"
+    exit 1
+  fi
+  # mailbox 顺序修复在 995-net，缺了它 NPU 初始化可能 100ms 超时
+  if ! ls "$PDIR"/995-*.patch >/dev/null 2>&1; then
+    echo "::error::$PDIR 里没有 995-net（mailbox 顺序），995-02 依赖它"
+    exit 1
+  fi
+  # 撞号防线：同名前缀只允许一份
+  if [ -f "$PDIR/995-02-net-airoha-npu-start-the-mt7916-dual-core-5ghz-rx.patch" ]; then
+    echo "  ok  995-02 已就位，跳过"
+  else
+    mkdir -p "$PDIR"
+    cp "$P0" "$PDIR/"
+    echo "  ok  995-02 已放入 $PDIR"
+  fi
+
+  # 自检：补丁内容必须真的发这个 flag，否则等于没改
+  grep -qs "WLAN_FUNC_SET_WAIT_FAST_FLAG" "$PDIR"/995-02-*.patch \
+    && echo "  ok  995-02 含 WLAN_FUNC_SET_WAIT_FAST_FLAG" \
+    || { echo "::error::995-02 补丁内容不对，拒绝编译"; exit 1; }
+
+  echo "==== [BLOCK-04] 完成 ===="
+fi
+# ------------------------------ [BLOCK-04 END] -------------------------------

@@ -1,0 +1,47 @@
+From: Enceka <enceka@yeah.net>
+Subject: [PATCH] net: airoha: npu: start the MT7916 dual-core 5 GHz RX path
+
+The 98K MT7916 NPU firmware splits 5 GHz receive into two stages: core 1
+takes frames from the WFDMA ring and core 2 (npu_offload_5G_2) reorders
+and queues them. Core 2 spins until bit 0 of npu_wifi_fast_flag is set;
+with the flag clear, core 1 runs both stages. The flag is written by the
+Wi-Fi SET mailbox handler 17 (WLAN_FUNC_SET_WAIT_FAST_FLAG) from byte 0
+of the payload, and nothing sets it by default.
+
+Send WLAN_FUNC_SET_WAIT_FAST_FLAG = 1 with the reserved-memory setup of
+the RX-only firmware. wifi_fast_flag=0 on the command line keeps the
+single-core behaviour.
+
+--- a/drivers/net/ethernet/airoha/airoha_npu.c
++++ b/drivers/net/ethernet/airoha/airoha_npu.c
+@@ -16,6 +16,10 @@
+ 
+ #include "airoha_eth.h"
+ 
++static bool wifi_fast_flag = true;
++module_param(wifi_fast_flag, bool, 0444);
++MODULE_PARM_DESC(wifi_fast_flag, "Run the MT7916 98K firmware's 5 GHz RX on two NPU cores");
++
+ #define NPU_EN7581_FIRMWARE_DATA		"airoha/en7581_npu_data.bin"
+ #define NPU_EN7581_FIRMWARE_RV32		"airoha/en7581_npu_rv32.bin"
+ #define NPU_EN7581_7916_FIRMWARE_DATA		"airoha/en7581_MT7916_npu_data.bin"
+@@ -608,6 +612,19 @@
+ 				     "ba") >= 0) {
+ 		cmd = WLAN_FUNC_SET_WAIT_DRAM_BA_NODE_ADDR;
+ 		err = airoha_npu_wlan_set_reserved_memory(npu, 0, "ba", cmd);
++		if (err)
++			return err;
++	}
++
++	if (npu->mt7916_rx_only && wifi_fast_flag) {
++		/* npu_wifi_fast_flag bit 0 starts the second 5 GHz RX stage on
++		 * core 2; it stays idle while the flag is clear.
++		 */
++		u32 flag = 1;
++
++		cmd = WLAN_FUNC_SET_WAIT_FAST_FLAG;
++		err = airoha_npu_wlan_msg_send(npu, 0, cmd, &flag,
++					       sizeof(flag), GFP_KERNEL);
+ 		if (err)
+ 			return err;
+ 	}

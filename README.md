@@ -24,7 +24,8 @@ files/          可选：自定义 rootfs 文件，会自动拷进源码
 
 | 开关 | 包 | 作用 |
 |------|-----|------|
-| `ADD_AIROHA_NPU` | `luci-app-airoha-npu` | Airoha SoC 状态页：NPU 卸载 / CPU 频率与超频 / Frame Engine / PPE 流表 |
+| `ADD_AIROHA_NPU` | `luci-app-airoha-npu` | Airoha SoC 状态页：NPU 卸载 / CPU 频率与超频 / Frame Engine / PPE 流表（源 `Enceka/luci-app-airoha-npu@feature/qdma-cma-pool`） |
+| `ADD_THEME_XXSTYLE` | `luci-theme-xxstyle` | XxStyle 主题（含 `luci-app-xxstyle` / `xxstyle-data` / `xxstyle-stun` 四件套），并设为默认主题 |
 
 另外 CI 仓库自带一个本地包（`packages/luci-app-pon-status`，不走 clone，由 diy-part1.sh 拷进
 `package/custom`）：把 **PON 光模块的温度、收光功率、发光功率** 以表格形式显示在概览页。
@@ -41,7 +42,7 @@ files/          可选：自定义 rootfs 文件，会自动拷进源码
 - 默认开启的 `luci-app-airoha-npu` 若拉取失败，脚本会 `::error::` 退出——否则 `defconfig`
   会静默剔除，编出缺状态页的固件还不易察觉。要关就把开关和 config 里的 `=y` 一起改。
 
-中文情况：`luci-app-airoha-npu` 的 po 只有 es，**界面为英文**（上游未提供中文模板）。
+中文情况：`luci-app-airoha-npu`（Enceka `feature/qdma-cma-pool` 分支）已自带 `po/zh_Hans` 中文包。
 `luci-app-pon-status` 的文案写在 JS 里，已直接用中文。
 
 

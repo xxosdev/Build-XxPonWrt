@@ -29,7 +29,7 @@ else
 fi
 
 # ---------------------------------------------------------
-# 3. uci-defaults：强制刷成中国时区 & 默认关闭 Lucky
+# 3. uci-defaults：强制刷成中国时区、默认关闭 Lucky、默认主题 XxStyle
 # ---------------------------------------------------------
 mkdir -p files/etc/uci-defaults
 
@@ -53,6 +53,18 @@ fi
 exit 0
 EOF
 chmod +x files/etc/uci-defaults/99-disable-lucky
+
+# 默认主题：XxStyle（仅首次启动/新刷机时写入，之后用户可自由切换）
+cat > files/etc/uci-defaults/99-default-xxstyle <<'EOF'
+#!/bin/sh
+if [ -d /www/luci-static/xxstyle ]; then
+    uci -q set luci.themes.XxStyle='/luci-static/xxstyle'
+    uci -q set luci.main.mediaurlbase='/luci-static/xxstyle'
+    uci commit luci
+fi
+exit 0
+EOF
+chmod +x files/etc/uci-defaults/99-default-xxstyle
 echo "✅ uci-defaults 初始化脚本已写入"
 
 # ---------------------------------------------------------
@@ -68,8 +80,11 @@ find package/ feeds/ files/ -type f \( -name "cpuinfo" -o -name "tempinfo" \) 2>
   sed -i 's|printf("%.1f°C", [$]0 / 1000)|printf("%.1f°C", ($0 / 1000) - 10)|g' "$f"
 done
 # airoha SoC 状态 RPC 后端脚本 (luci.airoha_npu)
+# 插件换过温度变量名（temp_raw -> traw -> temp_raw），sed 失配时不会报错，
+# 编译照过、只有刷完看到温度没偏移才发现。改插件版本时对着源码核一遍这里。
 find package/ feeds/ files/ -type f -name "luci.airoha_npu" 2>/dev/null | while read -r f; do
-  sed -i 's|cpu_temp=$((temp_raw / 1000))|cpu_temp=$(( (temp_raw / 1000) - 10 ))|g' "$f"
+  sed -i -e 's|cpu_temp=$((traw / 1000))|cpu_temp=$(( (traw / 1000) - 10 ))|g' \
+         -e 's|cpu_temp=$((temp_raw / 1000))|cpu_temp=$(( (temp_raw / 1000) - 10 ))|g' "$f"
 done
 echo "✅ 温度显示偏移 (-10°C)：CPU/WiFi"
 
@@ -278,6 +293,10 @@ CONFIG_PACKAGE_luci-app-ddns-go=y
 CONFIG_PACKAGE_ddns-go=y
 
 CONFIG_PACKAGE_luci-theme-aurora=y
+CONFIG_PACKAGE_luci-theme-xxstyle=y
+CONFIG_PACKAGE_luci-app-xxstyle=y
+CONFIG_PACKAGE_xxstyle-data=y
+CONFIG_PACKAGE_xxstyle-stun=y
 CONFIG_PACKAGE_luci-app-lucky=y
 CONFIG_PACKAGE_luci-app-homeproxy=y
 CONFIG_PACKAGE_sing-box=y

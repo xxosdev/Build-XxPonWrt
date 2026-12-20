@@ -58,6 +58,7 @@ ADD_EASYTIER=true      # luci-app-easytier: EasyTier 组网 (含 easytier 核心
 # 存储与界面
 ADD_OPENLIST=false     # luci-app-openlist2: 网盘挂载 (已关闭)
 ADD_THEME_AURORA=true  # luci-theme-aurora: Aurora 主题
+ADD_THEME_XXSTYLE=true # luci-theme-xxstyle: XxStyle 主题（含 app/data/stun 四件套）
 
 # FTTR 全家桶（★仅 HM2004-DU / airoha_an7581 有意义；公开仓库 xxosdev，分支均为 main）
 ADD_FTTR=true
@@ -98,7 +99,7 @@ clone() {
 # 4. 执行克隆任务
 # ---------------------------------------------------------
 if [ "$ADD_AIROHA_NPU" = "true" ]; then
-  clone https://github.com/luanmuc/luci-app-airoha-npu "$PKG_DIR/luci-app-airoha-npu" main
+  clone https://github.com/Enceka/luci-app-airoha-npu "$PKG_DIR/luci-app-airoha-npu" feature/qdma-cma-pool
 fi
 
 # 【提取 Honk】从 small 综合库中单独精准提取 honk 源码
@@ -182,6 +183,22 @@ fi
 
 if [ "$ADD_THEME_AURORA" = "true" ]; then
   clone https://github.com/eamonxg/luci-theme-aurora "$PKG_DIR/luci-theme-aurora" master
+fi
+
+# 【拉取 luci-theme-xxstyle】包位于仓库 packages/ 子目录，需逐个拷入 package/custom
+if [ "$ADD_THEME_XXSTYLE" = "true" ]; then
+  XXSTYLE_TMP="$(mktemp -d)/luci-theme-xxstyle"
+  clone https://github.com/xxosdev/luci-theme-xxstyle "$XXSTYLE_TMP" main
+  if [ -d "$XXSTYLE_TMP/packages" ]; then
+    for p in luci-theme-xxstyle luci-app-xxstyle xxstyle-data xxstyle-stun; do
+      rm -rf "$PKG_DIR/$p"
+      cp -a "$XXSTYLE_TMP/packages/$p" "$PKG_DIR/$p"
+      echo "✅ 已拷贝 XxStyle 包: $p"
+    done
+  else
+    echo "❌ ::warning::luci-theme-xxstyle 拉取失败或缺少 packages 目录"
+  fi
+  rm -rf "$XXSTYLE_TMP"
 fi
 
 # 【拉取 FTTR 后端三件套 + luci-app-fttr】公开仓库 xxosdev（分支均为 main）
@@ -293,6 +310,11 @@ fi
 # ---------------------------------------------------------
 if [ "$ADD_AIROHA_NPU" = "true" ] && [ ! -d "$PKG_DIR/luci-app-airoha-npu" ]; then
   echo "❌ ::error::luci-app-airoha-npu 源码未拉取成功，将导致配置被剔除！"
+  exit 1
+fi
+
+if [ "$ADD_THEME_XXSTYLE" = "true" ] && [ ! -f "$PKG_DIR/luci-theme-xxstyle/Makefile" ]; then
+  echo "❌ ::error::luci-theme-xxstyle 源码未拉取成功，将导致配置被剔除！"
   exit 1
 fi
 

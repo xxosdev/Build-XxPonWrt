@@ -49,7 +49,8 @@ ADD_MOSDNS=false       # luci-app-mosdns: DNS 防泄漏 + v2ray-geodata
 ADD_SMARTDNS=false     # luci-app-smartdns: DNS 加速
 
 # 网络与组网
-ADD_LUCKY=true         # luci-app-lucky: 大吉 (DDNS/端口转发/Socat)
+# ADD_LUCKY=true       # luci-app-lucky: 大吉 (DDNS/端口转发/Socat)，已注释关闭
+ADD_LUMEN=true         # luci-app-lumen: 轻量纯 C 网关 (DDNS/证书/反代/端口转发)
 ADD_DDNS_GO=true       # luci-app-ddns-go: DDNS-GO 动态域名解析
 ADD_LUCI_MESH=true     # luci-app-mesh: 802.11s Mesh 组网管理界面
 ADD_TAILSCALE=false    # luci-app-tailscale: 虚拟局域网
@@ -151,8 +152,12 @@ if [ "$ADD_MOSDNS" = "true" ]; then
   clone https://github.com/sbwml/v2ray-geodata "$PKG_DIR/v2ray-geodata" master
 fi
 
-if [ "$ADD_LUCKY" = "true" ]; then
-  clone https://github.com/gdy666/luci-app-lucky "$PKG_DIR/luci-app-lucky" main
+# if [ "$ADD_LUCKY" = "true" ]; then
+#   clone https://github.com/gdy666/luci-app-lucky "$PKG_DIR/luci-app-lucky" main
+# fi
+
+if [ "$ADD_LUMEN" = "true" ]; then
+  clone https://github.com/xxosdev/luci-app-lumen "$PKG_DIR/luci-app-lumen" main
 fi
 
 if [ "$ADD_DDNS_GO" = "true" ]; then
@@ -315,6 +320,11 @@ fi
 
 if [ "$ADD_THEME_XXSTYLE" = "true" ] && [ ! -f "$PKG_DIR/luci-theme-xxstyle/Makefile" ]; then
   echo "❌ ::error::luci-theme-xxstyle 源码未拉取成功，将导致配置被剔除！"
+  exit 1
+fi
+
+if [ "$ADD_LUMEN" = "true" ] && [ ! -f "$PKG_DIR/luci-app-lumen/Makefile" ]; then
+  echo "❌ ::error::luci-app-lumen 源码未拉取成功，将导致配置被剔除！"
   exit 1
 fi
 

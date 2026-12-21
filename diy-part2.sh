@@ -29,7 +29,7 @@ else
 fi
 
 # ---------------------------------------------------------
-# 3. uci-defaults：强制刷成中国时区、默认关闭 Lucky、默认主题 XxStyle
+# 3. uci-defaults：强制刷成中国时区、默认主题 XxStyle
 # ---------------------------------------------------------
 mkdir -p files/etc/uci-defaults
 
@@ -44,15 +44,16 @@ exit 0
 EOF
 chmod +x files/etc/uci-defaults/99-timezone-cn
 
-cat > files/etc/uci-defaults/99-disable-lucky <<'EOF'
-#!/bin/sh
-if [ -f "/etc/init.d/lucky" ]; then
-    /etc/init.d/lucky disable
-    /etc/init.d/lucky stop
-fi
-exit 0
-EOF
-chmod +x files/etc/uci-defaults/99-disable-lucky
+# Lucky 已注释关闭，不再需要禁用脚本；恢复 Lucky 时取消下面注释
+# cat > files/etc/uci-defaults/99-disable-lucky <<'EOF'
+# #!/bin/sh
+# if [ -f "/etc/init.d/lucky" ]; then
+#     /etc/init.d/lucky disable
+#     /etc/init.d/lucky stop
+# fi
+# exit 0
+# EOF
+# chmod +x files/etc/uci-defaults/99-disable-lucky
 
 # 默认主题：XxStyle（仅首次启动/新刷机时写入，之后用户可自由切换）
 cat > files/etc/uci-defaults/99-default-xxstyle <<'EOF'
@@ -297,7 +298,8 @@ CONFIG_PACKAGE_luci-theme-xxstyle=y
 CONFIG_PACKAGE_luci-app-xxstyle=y
 CONFIG_PACKAGE_xxstyle-data=y
 CONFIG_PACKAGE_xxstyle-stun=y
-CONFIG_PACKAGE_luci-app-lucky=y
+# CONFIG_PACKAGE_luci-app-lucky=y
+CONFIG_PACKAGE_luci-app-lumen=y
 CONFIG_PACKAGE_luci-app-homeproxy=y
 CONFIG_PACKAGE_sing-box=y
 

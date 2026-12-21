@@ -8,7 +8,7 @@
 ```
 .github/workflows/build-ponwrt.yml     主构建流程（机型可选 / 释放空间 / 工具链缓冲）
 .github/workflows/cache-keepalive.yml  每 5 天 touch 缓存，防止被回收
-diy-part1.sh    拉取可选插件到 package/custom（passwall2/mosdns/lucky/tailscale 等，默认全关）
+diy-part1.sh    拉取可选插件到 package/custom（passwall2/mosdns/lumen/tailscale 等，按开关拉取）
 diy-part2.sh    把默认时区改成中国（Asia/Shanghai, CST-8）
 configs/        每机型一份精简 diffconfig（约 440 行，需 make defconfig 展开）
 files/          可选：自定义 rootfs 文件，会自动拷进源码
@@ -26,6 +26,7 @@ files/          可选：自定义 rootfs 文件，会自动拷进源码
 |------|-----|------|
 | `ADD_AIROHA_NPU` | `luci-app-airoha-npu` | Airoha SoC 状态页：NPU 卸载 / CPU 频率与超频 / Frame Engine / PPE 流表（源 `Enceka/luci-app-airoha-npu@feature/qdma-cma-pool`） |
 | `ADD_THEME_XXSTYLE` | `luci-theme-xxstyle` | XxStyle 主题（含 `luci-app-xxstyle` / `xxstyle-data` / `xxstyle-stun` 四件套），并设为默认主题 |
+| `ADD_LUMEN` | `luci-app-lumen` | 轻量纯 C 网关：DDNS / SSL 证书 / 反向代理 / 端口转发 |
 
 另外 CI 仓库自带一个本地包（`packages/luci-app-pon-status`，不走 clone，由 diy-part1.sh 拷进
 `package/custom`）：把 **PON 光模块的温度、收光功率、发光功率** 以表格形式显示在概览页。
@@ -33,7 +34,7 @@ files/          可选：自定义 rootfs 文件，会自动拷进源码
 > **已移除 `luci-app-temp-status`**：温度统一由 autocore 的 `/sbin/tempinfo`
 > 提供（见下节），功能重叠，无需再装该插件。
 
-其余默认关闭：`ADD_PASSWALL` / `ADD_OPENCLASH` / `ADD_MOSDNS` / `ADD_LUCKY` /
+其余默认关闭：`ADD_PASSWALL` / `ADD_OPENCLASH` / `ADD_MOSDNS` / `ADD_LUCKY`（已注释关闭） /
 `ADD_TAILSCALE` / `ADD_OPENLIST` / `ADD_SMARTDNS`。
 
 ⚠️ 两点：
@@ -79,7 +80,7 @@ files/          可选：自定义 rootfs 文件，会自动拷进源码
   不引入 iptables，也不引入 OpenWrt 官方 feed 的包；PON 相关全部来自 `pon_drivers` / `pon_userspace`。
 - **按 DTS 硬件逐机型裁剪**：光器件（FiberHome BOSA / EN7572 二选一）、PHY（GPY211 / EN8811H / RTL8261N）、
   WiFi（仅 hg5585f-ct/cu 与 zn515 有 MT7916D）、USB（无口机型整段关闭）。
-- 可选插件（passwall2 / mosdns / lucky / tailscale / 主题）全部以注释形式放在第 19 段，
+- 可选插件（passwall2 / mosdns / lucky（已注释）/ lumen / tailscale / 主题）全部以注释形式放在第 19 段，
   由 `diy-part1.sh` 拉取，默认关闭。
 
 段落顺序：

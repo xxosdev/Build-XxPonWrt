@@ -303,6 +303,20 @@ CONFIG_PACKAGE_luci-app-lumen=y
 CONFIG_PACKAGE_luci-app-homeproxy=y
 CONFIG_PACKAGE_sing-box=y
 
+# --- ZMesh（主控端 + LuCI + 子节点代理）---
+CONFIG_PACKAGE_zmeshd=y
+CONFIG_PACKAGE_zmeshd-ir=y
+CONFIG_PACKAGE_zmesh-ctl=y
+CONFIG_PACKAGE_luci-app-zmesh=y
+CONFIG_PACKAGE_zmesh-agent=y
+CONFIG_ZMESH_BUILD_FULL=y
+CONFIG_ZMESH_ENABLE_DLOPEN=y
+CONFIG_ZMESH_BUILTIN_XXEASYMESH=y
+CONFIG_ZMESH_AGENT_MOD_ZWRT=y
+# CONFIG_ZMESH_AGENT_MOD_QWRT is not set
+CONFIG_PACKAGE_ip-bridge=y
+CONFIG_PACKAGE_rpcd-mod-ucode=y
+
 # --- Honk 引擎及其依赖 (上游资产未发布，暂停；恢复时去掉下面两行注释) ---
 #CONFIG_PACKAGE_honk=y
 #CONFIG_PACKAGE_luci-app-honk=y

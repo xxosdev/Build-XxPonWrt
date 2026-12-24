@@ -559,6 +559,27 @@ jobs:
           fi
           echo "✅ PON 关键包校验通过"
 
+          ZMESH_MISS=""
+          for p in zmeshd zmeshd-ir zmesh-ctl luci-app-zmesh zmesh-agent ip-bridge rpcd-mod-ucode; do
+            grep -q "^CONFIG_PACKAGE_${p}=y" .config || ZMESH_MISS="$ZMESH_MISS $p"
+          done
+          for k in ZMESH_BUILD_FULL ZMESH_ENABLE_DLOPEN ZMESH_AGENT_MOD_ZWRT; do
+            grep -q "^CONFIG_${k}=y" .config || ZMESH_MISS="$ZMESH_MISS $k"
+          done
+          if [ -n "$ZMESH_MISS" ]; then
+            echo "::error::ZMesh 配置在 defconfig 后未生效:$ZMESH_MISS"
+            exit 1
+          fi
+          if grep -q '^CONFIG_ZMESH_AGENT_MOD_QWRT=y' .config; then
+            echo "::error::CONFIG_ZMESH_AGENT_MOD_QWRT 不应启用"
+            exit 1
+          fi
+          if grep -q '^CONFIG_PACKAGE_luci-app-mesh=y' .config; then
+            echo "::error::luci-app-mesh 仍被启用，会与 ZMesh 冲突"
+            exit 1
+          fi
+          echo "✅ ZMesh 配置校验通过"
+
           if ! grep -q "^CONFIG_TARGET_DEVICE_airoha_${SOC}_DEVICE_${PROFILE}=y" .config; then
             echo "::error::机型 ${PROFILE} 在 ${SOC} 下不存在"
             exit 1

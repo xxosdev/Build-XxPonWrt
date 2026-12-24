@@ -27,7 +27,7 @@ files/          可选：自定义 rootfs 文件，会自动拷进源码
 | `ADD_AIROHA_NPU` | `luci-app-airoha-npu` | Airoha SoC 状态页：NPU 卸载 / CPU 频率与超频 / Frame Engine / PPE 流表（源 `Enceka/luci-app-airoha-npu@feature/qdma-cma-pool`） |
 | `ADD_THEME_XXSTYLE` | `luci-theme-xxstyle` | XxStyle 主题（含 `luci-app-xxstyle` / `xxstyle-data` / `xxstyle-stun` 四件套），并设为默认主题 |
 | `ADD_LUMEN` | `luci-app-lumen` | 轻量纯 C 网关：DDNS / SSL 证书 / 反向代理 / 端口转发 |
-| `ADD_ZMESH` / `ADD_ZMESH_AGENT` | `zmesh` / `zmesh-agent` | ZMesh 主控端 + LuCI + 子节点代理（固定提交 `4a84313` / `aa90ef0`，全机型启用；原 `luci-app-mesh` 已关闭避免冲突） |
+| `ADD_ZMESH` / `ADD_ZMESH_AGENT` | `zmesh` / `zmesh-agent` | ZMesh 主控端 + LuCI + 子节点代理（跟随 main 最新，全机型启用；原 `luci-app-mesh` 已关闭避免冲突） |
 
 另外 CI 仓库自带一个本地包（`packages/luci-app-pon-status`，不走 clone，由 diy-part1.sh 拷进
 `package/custom`）：把 **PON 光模块的温度、收光功率、发光功率** 以表格形式显示在概览页。
@@ -121,6 +121,7 @@ target/包管理 → DEVICES → PON 内核驱动 → PON 用户态 → PON/IPTV
 | `scope` | `firmware` 出固件；`toolchain-only` 只编译并缓存工具链 |
 | `ignore_cache` | `true` 时忽略缓存强制重编工具链 |
 | `upload_release` | `true` 把固件发到 Release（默认开）；`false` 只传 Artifact |
+| `pack_all_results` | `true` 时所有机型编译完成后，额外生成一个包含全部 `OpenWrt_*` Artifact 的 ZIP Artifact（`ponwrt-all-results-<run_id>`），方便一次性下载 |
 | `ssh` | `true` 进入 tmate 调试 |
 
 3. 产物：

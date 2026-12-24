@@ -154,6 +154,14 @@ on:
         options:
           - 'false'
           - 'true'
+      pack_all_results:
+        description: '【开关】编译完成后把所有机型的编译结果打包为一个 ZIP Artifact'
+        required: false
+        default: 'false'
+        type: choice
+        options:
+          - 'false'
+          - 'true'
       extract_specific_packages:
         description: '【提取指定插件】输入 APK 包名或关键字，以空格或逗号分隔 (如: luci-app-mesh.apk kmod-wireguard)'
         required: false
@@ -808,12 +816,21 @@ jobs:
               echo "::error::Rust 新布局但找不到可用的 rustc/cargo sysroot"
               exit 1
             fi
-            for d in staging_dir/host/bin staging_dir/target-*/host/bin; do
+            if [ ! -d "$RUST_SYSROOT/lib/rustlib/aarch64-unknown-linux-musl/lib" ] && command -v rustup >/dev/null 2>&1; then
+              rustup target add aarch64-unknown-linux-musl >/dev/null 2>&1 || true
+            fi
+            mkdir -p staging_dir/host/bin
+            for b in rustc cargo rustdoc; do
+              [ -x "$RUST_SYSROOT/bin/$b" ] && ln -sfn "$RUST_SYSROOT/bin/$b" "staging_dir/host/bin/$b"
+            done
+            shopt -s nullglob
+            for d in staging_dir/target-*/host/bin; do
               mkdir -p "$d"
               for b in rustc cargo rustdoc; do
                 [ -x "$RUST_SYSROOT/bin/$b" ] && ln -sfn "$RUST_SYSROOT/bin/$b" "$d/$b"
               done
             done
+            shopt -u nullglob
             echo "✅ Rust 新布局入口已补齐: $RUST_SYSROOT"
           fi
           JOBS=$(awk -v p="$(nproc)" '/^MemAvailable:/{m=int($2/2097152)+1} END{print m<p?m:p}' /proc/meminfo)
@@ -1160,6 +1177,45 @@ jobs:
           delete_tag_pattern: '^${{ env.DEVICE_NAME }}-'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  # =========================================================
+  # 阶段 1.5: 可选 —— 打包所有机型的编译结果为一个 ZIP Artifact
+  # =========================================================
+  bundle:
+    name: Bundle all results
+    needs: build
+    if: >-
+      !cancelled()
+      && github.event.inputs.pack_all_results == 'true'
+      && (needs.build.result == 'success' || needs.build.result == 'failure')
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download all compiled artifacts
+        uses: actions/download-artifact@v5
+        with:
+          pattern: OpenWrt_*
+          path: bundle
+          merge-multiple: false
+
+      - name: Create single ZIP archive
+        run: |
+          cd bundle
+          if [ -z "$(ls -A)" ]; then
+            echo "::error::没有可打包的编译结果 Artifact"
+            exit 1
+          fi
+          ls -la
+          ZIP_NAME="ponwrt-all-results-${GITHUB_RUN_ID}.zip"
+          zip -rq "../$ZIP_NAME" .
+          echo "ZIP_NAME=$ZIP_NAME" >> "$GITHUB_ENV"
+          ls -lh "../$ZIP_NAME"
+
+      - name: Upload bundled archive
+        uses: actions/upload-artifact@v5
+        with:
+          name: ponwrt-all-results-${{ github.run_id }}
+          path: ${{ env.ZIP_NAME }}
+          retention-days: 14
 
   # =========================================================
   # 阶段 2: 缓存代际轮换（每族仅留最新一代；同提交优先留完整版）

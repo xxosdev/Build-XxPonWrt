@@ -53,8 +53,8 @@ ADD_SMARTDNS=false     # luci-app-smartdns: DNS 加速
 ADD_LUMEN=true         # luci-app-lumen: 轻量纯 C 网关 (DDNS/证书/反代/端口转发)
 ADD_DDNS_GO=true       # luci-app-ddns-go: DDNS-GO 动态域名解析
 # ADD_LUCI_MESH=true   # luci-app-mesh: 已关闭，避免与 ZMesh 冲突
-ADD_ZMESH=true         # ZMesh 主控端 + LuCI（固定提交 4a84313）
-ADD_ZMESH_AGENT=true   # ZMesh 子节点代理（固定提交 aa90ef0）
+ADD_ZMESH=true         # ZMesh 主控端 + LuCI（跟随 main 最新）
+ADD_ZMESH_AGENT=true   # ZMesh 子节点代理（跟随 main 最新）
 ADD_TAILSCALE=false    # luci-app-tailscale: 虚拟局域网
 ADD_EASYTIER=true      # luci-app-easytier: EasyTier 组网 (含 easytier 核心)
 
@@ -98,24 +98,7 @@ clone() {
   [ $? -eq 0 ] && echo "✅ 克隆成功: $dir" || echo "❌ ::warning::克隆失败 $url"
 }
 
-# 固定提交克隆：fetch 指定 commit 并校验 HEAD，失败则硬错误退出
-clone_pinned() {
-  local url="$1" dir="$2" sha="$3"
-  [ -d "$dir" ] && { echo "⏩ 已存在，跳过: $dir"; return 0; }
-  git init -q "$dir" || return 1
-  git -C "$dir" remote add origin "$url" || return 1
-  if ! git -C "$dir" fetch --depth 1 origin "$sha" >/dev/null 2>&1; then
-    git -C "$dir" fetch origin >/dev/null 2>&1 || return 1
-  fi
-  git -C "$dir" checkout -q "$sha" || return 1
-  local got
-  got=$(git -C "$dir" rev-parse HEAD 2>/dev/null)
-  if [ "$got" != "$sha" ]; then
-    echo "❌ ::error::$dir 提交校验失败: got=${got:-none} want=$sha"
-    return 1
-  fi
-  echo "✅ 克隆成功(固定提交): $dir @ ${sha:0:8}"
-}
+
 
 # ---------------------------------------------------------
 # 4. 执行克隆任务
@@ -190,15 +173,17 @@ fi
 #   clone https://github.com/xxosdev/luci-app-mesh "$PKG_DIR/luci-app-mesh" main
 # fi
 
-# 【拉取 ZMesh】固定提交；包内 Makefile 位于子目录，按仓库结构放 package/ 下
+# 【拉取 ZMesh】跟随 main 最新；包内 Makefile 位于子目录，按仓库结构放 package/ 下
 if [ "$ADD_ZMESH" = "true" ]; then
-  clone_pinned https://github.com/xxosdev/zmesh package/zmesh 4a84313c87c1f824418e927561188ee29e909e30 \
-    || { echo "❌ ::error::zmesh 拉取失败"; exit 1; }
+  clone https://github.com/xxosdev/zmesh package/zmesh main
+  [ -f package/zmesh/zmesh/Makefile ] && [ -f package/zmesh/luci-app-zmesh/Makefile ] \
+    || { echo "❌ ::error::zmesh 拉取失败或缺 Makefile"; exit 1; }
 fi
 
 if [ "$ADD_ZMESH_AGENT" = "true" ]; then
-  clone_pinned https://github.com/xxosdev/zmesh-agent package/zmesh-agent aa90ef09e730b22ee92ce7ad6ee6135744c1143c \
-    || { echo "❌ ::error::zmesh-agent 拉取失败"; exit 1; }
+  clone https://github.com/xxosdev/zmesh-agent package/zmesh-agent main
+  [ -f package/zmesh-agent/zmesh-agent/Makefile ] \
+    || { echo "❌ ::error::zmesh-agent 拉取失败或缺 Makefile"; exit 1; }
 fi
 
 if [ "$ADD_TAILSCALE" = "true" ]; then
@@ -441,6 +426,16 @@ if [ -f include/rust-package.mk ]; then
       printf '%s\n' "$LEFT" | sed 's/^/   /'
       exit 1
     fi
+  fi
+
+  # 新布局未启用 CONFIG_USE_RUST_TOOLCHAIN 时，include/rust-values.mk 把
+  # CARGO/RUSTC 指向 $(STAGING_DIR)/host/bin（target staging 目录在缓存命中时
+  # 可能晚于编译前才创建）；统一改指 $(STAGING_DIR_HOST)/bin（staging_dir/host/bin，
+  # CI 编译前已补齐 rustc/cargo 软链接）
+  RV="include/rust-values.mk"
+  if [ -f "$RV" ] && grep -qF '$(STAGING_DIR)/host/bin/rustc' "$RV"; then
+    sed -i 's|\$(STAGING_DIR)/host/bin/rustc|$(STAGING_DIR_HOST)/bin/rustc|g; s|\$(STAGING_DIR)/host/bin/cargo|$(STAGING_DIR_HOST)/bin/cargo|g' "$RV"
+    echo "🔧 已将 include/rust-values.mk 的 CARGO/RUSTC 指向 \$(STAGING_DIR_HOST)/bin"
   fi
 else
   echo "ℹ️ 源码树无 include/rust-package.mk，跳过 Rust include 路径改写（旧布局）"

@@ -372,8 +372,8 @@ if [ "$ADD_ZMESH_AGENT" = "true" ] && [ ! -f package/zmesh-agent/zmesh-agent/Mak
 fi
 
 if [ "$ADD_FTTR" = "true" ] && [ "$FTTR_PROFILE" = "h3c_hm2004-du" ]; then
-  if [ "$ADD_FTTR_TOOLS" = "true" ] && [ ! -f feeds/packages/lang/rust/rust-package.mk ]; then
-    echo "❌ ::error::缺少 feeds/packages/lang/rust/rust-package.mk，openwrt-fttr 无法编译/索引"
+  if [ "$ADD_FTTR_TOOLS" = "true" ] && [ ! -f include/rust-package.mk ] && [ ! -f feeds/packages/lang/rust/rust-package.mk ]; then
+    echo "❌ ::error::缺少 rust-package.mk（include/rust-package.mk 与 feeds/packages/lang/rust/rust-package.mk 均不存在），openwrt-fttr 无法编译/索引"
     exit 1
   fi
   if [ "$ADD_FTTR_LUCI" = "true" ] && [ ! -d "$PKG_DIR/luci-app-fttr" ]; then
@@ -409,6 +409,42 @@ rm -rf package/feeds/luci/luci-app-passwall
 # 全局扫描清洗 Go 核心打包依赖（放行 honk 与 sing-box，因为它们作为源码正常编译打包）
 echo "🔍 正在进行全局依赖强行清洗..."
 find package/ feeds/ -name "Makefile" | xargs sed -i 's/+xray-core//g; s/+v2ray-plugin//g; s/+geoview//g; s/+dae//g; s/+daed//g; s/+PACKAGE_geoview:geoview//g' 2>/dev/null
+
+# =========================================================
+# Rust include 旧路径全树修复（新布局：include/rust-package.mk + tools/rust）
+# 上游 immortalwrt/packages 已删除 lang/rust，多个包仍硬 include 旧路径，
+# 统一改成 $(INCLUDE_DIR)/rust-package.mk（源码树自带）
+# =========================================================
+if [ -f include/rust-package.mk ]; then
+  OLD_RUST_MK='$(TOPDIR)/feeds/packages/lang/rust/rust-package.mk'
+  NEW_RUST_MK='$(INCLUDE_DIR)/rust-package.mk'
+  export OLD_RUST_MK NEW_RUST_MK
+  RUST_MK_SCAN=""
+  for d in package/custom feeds package/zmesh package/zmesh-agent; do
+    [ -d "$d" ] && RUST_MK_SCAN="$RUST_MK_SCAN $d"
+  done
+  if [ -n "$RUST_MK_SCAN" ]; then
+    RUST_MK_LIST=$(find -L $RUST_MK_SCAN -type f \( -name Makefile -o -name '*.mk' \) \
+                     -exec grep -lF "$OLD_RUST_MK" {} + 2>/dev/null | sort -u || true)
+    if [ -n "$RUST_MK_LIST" ]; then
+      echo "🔧 Rust 旧 include 路径改写 -> \$(INCLUDE_DIR)/rust-package.mk:"
+      printf '%s\n' "$RUST_MK_LIST" | sed 's/^/   /'
+      while IFS= read -r f; do
+        [ -n "$f" ] || continue
+        perl -pi -e 'BEGIN { $o = quotemeta($ENV{"OLD_RUST_MK"}); $n = $ENV{"NEW_RUST_MK"}; } s/$o/$n/g' "$f"
+      done <<< "$RUST_MK_LIST"
+    fi
+    LEFT=$(find -L $RUST_MK_SCAN -type f \( -name Makefile -o -name '*.mk' \) \
+             -exec grep -lF "$OLD_RUST_MK" {} + 2>/dev/null | sort -u || true)
+    if [ -n "$LEFT" ]; then
+      echo "❌ ::error::以下文件仍 include 旧 rust 路径:"
+      printf '%s\n' "$LEFT" | sed 's/^/   /'
+      exit 1
+    fi
+  fi
+else
+  echo "ℹ️ 源码树无 include/rust-package.mk，跳过 Rust include 路径改写（旧布局）"
+fi
 
 if [ -n "$(ls -A "$PKG_DIR" 2>/dev/null)" ]; then
   ./scripts/feeds update -i 2>/dev/null || true

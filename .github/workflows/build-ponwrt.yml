@@ -428,12 +428,19 @@ jobs:
         continue-on-error: true
         run: |
           cd "$CACHE_ROOT"
-          for f in feeds/packages/lang/rust/rust-package.mk feeds/packages/lang/rust/rust-values.mk; do
+          for f in feeds/packages/lang/rust/rust-package.mk feeds/packages/lang/rust/rust-values.mk \
+                   include/rust-package.mk include/rust-values.mk include/rust-host-build.mk; do
             if [ -f "$f" ]; then
               sed -i 's/--frozen/--locked/g; s/--offline//g' "$f"
               echo "✅ 已放宽 $f 的 cargo 离线限制"
             fi
           done
+          if [ -d package/custom ]; then
+            find package/custom -type f -name Makefile -exec grep -lE -- '--frozen|--offline' {} + 2>/dev/null | while read -r f; do
+              sed -i 's/--frozen/--locked/g; s/--offline//g' "$f"
+              echo "✅ 已放宽 $f 的 cargo 离线限制"
+            done
+          fi
 
       - name: Load custom configuration
         run: |
@@ -787,6 +794,28 @@ jobs:
         if: env.BUILD_SCOPE != 'toolchain-only'
         run: |
           cd "$CACHE_ROOT"
+          # Rust 新布局（include/rust-package.mk + tools/rust）：缓存命中时 tools/rust
+          # 不会重跑 Host/Install，这里补齐 include/rust-values.mk 可能引用的入口路径
+          if [ -f include/rust-package.mk ]; then
+            RUST_SYSROOT=""
+            if command -v rustup >/dev/null 2>&1; then
+              RUST_TC=$(rustup show active-toolchain 2>/dev/null | awk '{print $1}')
+              [ -n "$RUST_TC" ] || RUST_TC=stable
+              RUST_SYSROOT=$(rustup run "$RUST_TC" rustc --print sysroot 2>/dev/null || true)
+            fi
+            [ -n "$RUST_SYSROOT" ] || RUST_SYSROOT=$(rustc --print sysroot 2>/dev/null || true)
+            if [ -z "$RUST_SYSROOT" ] || [ ! -x "$RUST_SYSROOT/bin/rustc" ] || [ ! -x "$RUST_SYSROOT/bin/cargo" ]; then
+              echo "::error::Rust 新布局但找不到可用的 rustc/cargo sysroot"
+              exit 1
+            fi
+            for d in staging_dir/host/bin staging_dir/target-*/host/bin; do
+              mkdir -p "$d"
+              for b in rustc cargo rustdoc; do
+                [ -x "$RUST_SYSROOT/bin/$b" ] && ln -sfn "$RUST_SYSROOT/bin/$b" "$d/$b"
+              done
+            done
+            echo "✅ Rust 新布局入口已补齐: $RUST_SYSROOT"
+          fi
           JOBS=$(awk -v p="$(nproc)" '/^MemAvailable:/{m=int($2/2097152)+1} END{print m<p?m:p}' /proc/meminfo)
           JOBS=$(( JOBS < 1 ? 1 : JOBS ))
           echo "开始编译 (${JOBS} 线程) / 源码: ${SOURCE} / 机型: ${PROFILE}"

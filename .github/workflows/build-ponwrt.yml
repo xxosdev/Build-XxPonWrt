@@ -439,13 +439,13 @@ jobs:
           for f in feeds/packages/lang/rust/rust-package.mk feeds/packages/lang/rust/rust-values.mk \
                    include/rust-package.mk include/rust-values.mk include/rust-host-build.mk; do
             if [ -f "$f" ]; then
-              sed -i 's/--frozen/--locked/g; s/--offline//g' "$f"
+              sed -i 's/--frozen//g; s/--offline//g' "$f"
               echo "✅ 已放宽 $f 的 cargo 离线限制"
             fi
           done
           if [ -d package/custom ]; then
             find package/custom -type f -name Makefile -exec grep -lE -- '--frozen|--offline' {} + 2>/dev/null | while read -r f; do
-              sed -i 's/--frozen/--locked/g; s/--offline//g' "$f"
+              sed -i 's/--frozen//g; s/--offline//g' "$f"
               echo "✅ 已放宽 $f 的 cargo 离线限制"
             done
           fi

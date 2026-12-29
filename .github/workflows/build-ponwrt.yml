@@ -81,6 +81,7 @@ on:
           - group_nokia
           - group_znxt
           - group_wifi
+          - xxlist
           - all
       scope:
         description: '构建范围 (toolchain-only 仅预热工具链缓存)'
@@ -210,6 +211,9 @@ jobs:
               ;;
             group_wifi*)
               TARGETS='["fiberhome_hg5585f-cu","fiberhome_hg5585f-cu-usb-sfp","fiberhome_hg5585f-ct","znxt_zn515xg-d","h3c_hm2004-du"]'
+              ;;
+            xxlist*)
+              TARGETS='["fiberhome_hg5382a","fiberhome_hg5585f-ct","fiberhome_hg5585f-cu","fiberhome_hg5585f-cu-usb-sfp","nokia_xg-040g-md-ubi-10g-sfp","nokia_xg-040g-md-ubi","znxt_zn515xg-d","nokia_xg-040g-mf-ubi"]'
               ;;
             *)
               TARGETS="[\"$CHOSEN\"]"

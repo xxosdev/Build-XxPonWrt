@@ -67,6 +67,7 @@ on:
           - fiberhome_hg5585f-cu-usb-sfp
           - fiberhome_hg5585f-ct
           - fiberhome_hg5382a
+          - fiberhome_an4475-g2
           - h3c_hm2004-du
           - gemtek_xg2010g
           - nokia_xg-040g-md-ubi
@@ -198,10 +199,10 @@ jobs:
           CHOSEN="${{ github.event.inputs.profile || 'fiberhome_hg5585f-cu' }}"
           case "$CHOSEN" in
             all*)
-              TARGETS='["fiberhome_hg5585f-cu","fiberhome_hg5585f-cu-usb-sfp","fiberhome_hg5585f-ct","fiberhome_hg5382a","h3c_hm2004-du","gemtek_xg2010g","nokia_xg-040g-md-ubi","nokia_xg-040g-md-ubi-10g-sfp","nokia_xg-040g-tf-ubi","unionman_ung00a","znxt_zn504xg-d","znxt_zn515xg-d","nokia_xg-040g-mf","nokia_xg-040g-mf-ubi"]'
+              TARGETS='["fiberhome_hg5585f-cu","fiberhome_hg5585f-cu-usb-sfp","fiberhome_hg5585f-ct","fiberhome_hg5382a","fiberhome_an4475-g2","h3c_hm2004-du","gemtek_xg2010g","nokia_xg-040g-md-ubi","nokia_xg-040g-md-ubi-10g-sfp","nokia_xg-040g-tf-ubi","unionman_ung00a","znxt_zn504xg-d","znxt_zn515xg-d","nokia_xg-040g-mf","nokia_xg-040g-mf-ubi"]'
               ;;
             group_fiberhome*)
-              TARGETS='["fiberhome_hg5585f-cu","fiberhome_hg5585f-cu-usb-sfp","fiberhome_hg5585f-ct","fiberhome_hg5382a"]'
+              TARGETS='["fiberhome_hg5585f-cu","fiberhome_hg5585f-cu-usb-sfp","fiberhome_hg5585f-ct","fiberhome_hg5382a","fiberhome_an4475-g2"]'
               ;;
             group_nokia*)
               TARGETS='["nokia_xg-040g-md-ubi","nokia_xg-040g-md-ubi-10g-sfp","nokia_xg-040g-tf-ubi","nokia_xg-040g-mf","nokia_xg-040g-mf-ubi"]'

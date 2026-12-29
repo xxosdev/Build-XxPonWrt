@@ -98,6 +98,7 @@ target/包管理 → DEVICES → PON 内核驱动 → PON 用户态 → PON/IPTV
 | fiberhome_hg5585f-ct | AN7581 | FiberHome BOSA | GPY211 | MT7916D | USB0(3.0)+USB1(2.0) | factory |
 | fiberhome_hg5585f-cu | AN7581 | FiberHome BOSA | GPY211 | MT7916D | USB0(3.0)+USB1(2.0) | factory |
 | fiberhome_hg5585f-cu-usb-sfp | AN7581 | FiberHome BOSA | lan5 10G SFP+ + lan6 2.5G（PCS in-band） | MT7916D | USB0+USB1 | factory |
+| fiberhome_an4475-g2 | AN7581 | FiberHome BOSA（paged） | Realtek + Motorcomm（2.5G combo） | MT7990AN/MT7976CN（WiFi 7） | USB2.0 | factory（2MiB） |
 | gemtek_xg2010g | AN7581 | EN7572 | EN8811H + 2×RTL8261N | 无 | 无 | dsd |
 | unionman_ung00a | AN7581 | EN7572 | EN8811H | 无 | 无 | reservearea |
 | nokia_xg-040g-md-ubi | AN7581 | EN7572 | EN8811H | 无 | USB0+USB1（5V 可控） | bosa, ri |
@@ -312,7 +313,7 @@ SHOW_PON_OPTICS=0    # 只显示温度（CPU / WiFi / PON）
 
 | SoC | profile |
 |-----|---------|
-| AN7581 | `fiberhome_hg5382a` `fiberhome_hg5585f-ct` `fiberhome_hg5585f-cu` `fiberhome_hg5585f-cu-usb-sfp` `gemtek_xg2010g` `nokia_xg-040g-md-ubi` `nokia_xg-040g-md-ubi-10g-sfp` `nokia_xg-040g-tf-ubi` `unionman_ung00a` `znxt_zn504xg-d` `znxt_zn515xg-d` |
+| AN7581 | `fiberhome_hg5382a` `fiberhome_hg5585f-ct` `fiberhome_hg5585f-cu` `fiberhome_hg5585f-cu-usb-sfp` `fiberhome_an4475-g2` `gemtek_xg2010g` `nokia_xg-040g-md-ubi` `nokia_xg-040g-md-ubi-10g-sfp` `nokia_xg-040g-tf-ubi` `unionman_ung00a` `znxt_zn504xg-d` `znxt_zn515xg-d` |
 | AN7583 | `nokia_xg-040g-mf` `nokia_xg-040g-mf-ubi` |
 
 机型名写错会在 `Generate toolchain cache key` 步骤直接报 `::error::` 并退出，不会静默地全机型编译。

@@ -63,11 +63,12 @@ ADD_OPENLIST=false     # luci-app-openlist2: 网盘挂载 (已关闭)
 ADD_THEME_AURORA=true  # luci-theme-aurora: Aurora 主题
 ADD_THEME_XXSTYLE=true # luci-theme-xxstyle: XxStyle 主题（含 app/data/stun 四件套）
 
-# FTTR 全家桶（★仅 HM2004-DU / airoha_an7581 有意义；公开仓库 xxosdev，分支均为 main）
+# FTTR 全家桶（★仅 HM2004-DU / AN4475-G2 有意义；公开仓库 xxosdev，分支均为 main）
 ADD_FTTR=true
-ADD_FMCS=true          # h3c-fmcs 内核驱动 (kmod-h3c-fmcs)
+ADD_FMCS=true          # h3c-fmcs 内核驱动 (kmod-h3c-fmcs) —— 仅 HM2004-DU
+ADD_FSL=true           # fiberhome-fsl 内核驱动 (kmod-fiberhome-fsl) —— 仅 AN4475-G2
 ADD_FTTR_TOOLS=true    # openwrt-fttr 用户态工具 (Rust 包)
-ADD_FMCS_FW=true       # h3c-fmcs-firmware 固件
+ADD_FMCS_FW=true       # h3c-fmcs-firmware 固件 —— 仅 HM2004-DU
 ADD_FTTR_LUCI=true     # luci-app-fttr 管理界面
 FTTR_PROFILE="${PROFILE:-h3c_hm2004-du}"
 
@@ -224,7 +225,7 @@ if [ "$ADD_THEME_XXSTYLE" = "true" ]; then
 fi
 
 # 【拉取 FTTR 后端三件套 + luci-app-fttr】公开仓库 xxosdev（分支均为 main）
-if [ "$ADD_FTTR" = "true" ] && [ "$FTTR_PROFILE" = "h3c_hm2004-du" ]; then
+if [ "$ADD_FTTR" = "true" ] && { [ "$FTTR_PROFILE" = "h3c_hm2004-du" ] || [ "$FTTR_PROFILE" = "fiberhome_an4475-g2" ]; }; then
   FTTR_FEED_URL="https://github.com/xxosdev/openwrt-fttr"
   FTTR_FEED_BRANCH="${FTTR_FEED_BRANCH:-main}"
   FTTR_FEED_TMP="$(mktemp -d)/openwrt-fttr"
@@ -241,9 +242,18 @@ if [ "$ADD_FTTR" = "true" ] && [ "$FTTR_PROFILE" = "h3c_hm2004-du" ]; then
     done
 
     FTTR_FEED_PKGS=""
-    [ "$ADD_FMCS" = "true" ]       && FTTR_FEED_PKGS="$FTTR_FEED_PKGS h3c-fmcs"
-    [ "$ADD_FTTR_TOOLS" = "true" ] && [ -n "$FTTR_TOOLS_SRC" ] && FTTR_FEED_PKGS="$FTTR_FEED_PKGS $FTTR_TOOLS_SRC"
-    [ "$ADD_FMCS_FW" = "true" ]    && FTTR_FEED_PKGS="$FTTR_FEED_PKGS h3c-fmcs-firmware"
+    if [ "$FTTR_PROFILE" = "h3c_hm2004-du" ]; then
+      [ "$ADD_FMCS" = "true" ]       && FTTR_FEED_PKGS="$FTTR_FEED_PKGS h3c-fmcs"
+      [ "$ADD_FTTR_TOOLS" = "true" ] && [ -n "$FTTR_TOOLS_SRC" ] && FTTR_FEED_PKGS="$FTTR_FEED_PKGS $FTTR_TOOLS_SRC"
+      [ "$ADD_FMCS_FW" = "true" ]    && FTTR_FEED_PKGS="$FTTR_FEED_PKGS h3c-fmcs-firmware"
+    else
+      # fiberhome_an4475-g2：SoC 内置下行 PON，使用 fiberhome-fsl 驱动
+      [ "$ADD_FSL" = "true" ]        && FTTR_FEED_PKGS="$FTTR_FEED_PKGS fiberhome-fsl"
+      [ "$ADD_FTTR_TOOLS" = "true" ] && [ -n "$FTTR_TOOLS_SRC" ] && FTTR_FEED_PKGS="$FTTR_FEED_PKGS $FTTR_TOOLS_SRC"
+      # 供 fttr/Makefile 的 H3C 平台 select 依赖元数据解析（不选中，不会进固件）
+      [ -d "$FTTR_FEED_TMP/h3c-fmcs" ]          && FTTR_FEED_PKGS="$FTTR_FEED_PKGS h3c-fmcs"
+      [ -d "$FTTR_FEED_TMP/h3c-fmcs-firmware" ] && FTTR_FEED_PKGS="$FTTR_FEED_PKGS h3c-fmcs-firmware"
+    fi
 
     for p in $FTTR_FEED_PKGS; do
       if [ -f "$FTTR_FEED_TMP/$p/Makefile" ]; then
@@ -356,13 +366,17 @@ if [ "$ADD_ZMESH_AGENT" = "true" ] && [ ! -f package/zmesh-agent/zmesh-agent/Mak
   exit 1
 fi
 
-if [ "$ADD_FTTR" = "true" ] && [ "$FTTR_PROFILE" = "h3c_hm2004-du" ]; then
+if [ "$ADD_FTTR" = "true" ] && { [ "$FTTR_PROFILE" = "h3c_hm2004-du" ] || [ "$FTTR_PROFILE" = "fiberhome_an4475-g2" ]; }; then
   if [ "$ADD_FTTR_TOOLS" = "true" ] && [ ! -f include/rust-package.mk ] && [ ! -f feeds/packages/lang/rust/rust-package.mk ]; then
     echo "❌ ::error::缺少 rust-package.mk（include/rust-package.mk 与 feeds/packages/lang/rust/rust-package.mk 均不存在），openwrt-fttr 无法编译/索引"
     exit 1
   fi
   if [ "$ADD_FTTR_LUCI" = "true" ] && [ ! -d "$PKG_DIR/luci-app-fttr" ]; then
     echo "❌ ::error::luci-app-fttr 未拉取成功，defconfig 会剔除配置！"
+    exit 1
+  fi
+  if [ "$FTTR_PROFILE" = "fiberhome_an4475-g2" ] && [ ! -f "$PKG_DIR/fiberhome-fsl/Makefile" ]; then
+    echo "❌ ::error::kmod-fiberhome-fsl（fiberhome-fsl/Makefile）未拉取成功，AN4475 FTTR 会失败！"
     exit 1
   fi
 fi
@@ -445,8 +459,13 @@ if [ -n "$(ls -A "$PKG_DIR" 2>/dev/null)" ]; then
   ./scripts/feeds update -i 2>/dev/null || true
   ./scripts/feeds install -a >/dev/null 2>&1 || true
 
-  if [ "$ADD_FTTR" = "true" ] && [ "$FTTR_PROFILE" = "h3c_hm2004-du" ] && [ -f tmp/.packageinfo ]; then
-    for pkg in kmod-h3c-fmcs h3c-fmcs-firmware openwrt-fttr luci-app-fttr; do
+  if [ "$ADD_FTTR" = "true" ] && [ -f tmp/.packageinfo ]; then
+    case "$FTTR_PROFILE" in
+      h3c_hm2004-du)        FTTR_WARN_PKGS="kmod-h3c-fmcs h3c-fmcs-firmware openwrt-fttr luci-app-fttr" ;;
+      fiberhome_an4475-g2)  FTTR_WARN_PKGS="kmod-fiberhome-fsl openwrt-fttr luci-app-fttr" ;;
+      *)                    FTTR_WARN_PKGS="" ;;
+    esac
+    for pkg in $FTTR_WARN_PKGS; do
       grep -qx "Package: $pkg" tmp/.packageinfo || echo "⚠️ 注意: $pkg 未出现在 tmp/.packageinfo 中"
     done
   fi

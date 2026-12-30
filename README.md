@@ -120,14 +120,14 @@ target/包管理 → DEVICES → PON 内核驱动 → PON 用户态 → PON/IPTV
 |------|------|
 | `branch` | ponwrt 源码分支，默认 `mesh-sfp` |
 | `soc` | `an7581` / `an7583`，选 `all` 机型时生效，其他情况按机型自动校正 |
-| `profile` | 机型，默认 `fiberhome_hg5585f-cu`；`all` = 该 SoC 下全机型编译（见下）；`xxlist` = 预设 9 机型组合（见下） |
+| `profile` | 机型，默认 `fiberhome_hg5585f-cu`；`all` = 该 SoC 下全机型编译（见下）；`xxlist` = 预设 10 机型组合（见下） |
 | `scope` | `firmware` 出固件；`toolchain-only` 只编译并缓存工具链 |
 | `ignore_cache` | `true` 时忽略缓存强制重编工具链 |
 | `upload_release` | `true` 把固件发到 Release（默认开）；`false` 只传 Artifact |
 | `pack_all_results` | `true` 时所有机型编译完成后，额外生成一个包含全部 `OpenWrt_*` Artifact 的 ZIP Artifact（`ponwrt-all-results-<run_id>`），方便一次性下载 |
 | `ssh` | `true` 进入 tmate 调试 |
 
-> `profile=xxlist` 预设分类包含：`fiberhome_hg5382a`、`fiberhome_hg5585f-ct`、`fiberhome_hg5585f-cu`、`fiberhome_hg5585f-cu-usb-sfp`、`h3c_hm2004-du`、`nokia_xg-040g-md-ubi-10g-sfp`、`nokia_xg-040g-md-ubi`、`znxt_zn515xg-d`、`nokia_xg-040g-mf-ubi`。
+> `profile=xxlist` 预设分类包含：`fiberhome_hg5382a`、`fiberhome_hg5585f-ct`、`fiberhome_hg5585f-cu`、`fiberhome_hg5585f-cu-usb-sfp`、`fiberhome_an4475-g2`、`h3c_hm2004-du`、`nokia_xg-040g-md-ubi-10g-sfp`、`nokia_xg-040g-md-ubi`、`znxt_zn515xg-d`、`nokia_xg-040g-mf-ubi`。
 
 3. 产物：
    - Artifact：`OpenWrt_firmware_ponwrt-<soc>-<profile>_<时间>`（无论 `upload_release` 开关都会传）

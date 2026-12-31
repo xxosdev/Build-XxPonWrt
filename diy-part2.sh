@@ -77,25 +77,26 @@ if [ -f .config ]; then
 fi
 
 # CPU / WiFi 温度显示偏移 (-10°C)，PON 光模块温度保持原值
-find package/ feeds/ files/ -type f \( -name "cpuinfo" -o -name "tempinfo" \) 2>/dev/null | while read -r f; do
-  sed -i 's|printf("%.1f°C", [$]0 / 1000)|printf("%.1f°C", ($0 / 1000) - 10)|g' "$f"
-done
-# airoha SoC 状态 RPC 后端脚本 (luci.airoha_npu)
-# 插件换过温度变量名（temp_raw -> traw -> temp_raw），sed 失配时不会报错，
-# 编译照过、只有刷完看到温度没偏移才发现。改插件版本时对着源码核一遍这里。
-find package/ feeds/ files/ -type f -name "luci.airoha_npu" 2>/dev/null | while read -r f; do
-  sed -i -e 's|cpu_temp=$((traw / 1000))|cpu_temp=$(( (traw / 1000) - 10 ))|g' \
-         -e 's|cpu_temp=$((temp_raw / 1000))|cpu_temp=$(( (temp_raw / 1000) - 10 ))|g' "$f"
-done
-echo "✅ 温度显示偏移 (-10°C)：CPU/WiFi"
+# 已暂停：需要恢复时取消下面整段注释
+# find package/ feeds/ files/ -type f \( -name "cpuinfo" -o -name "tempinfo" \) 2>/dev/null | while read -r f; do
+#   sed -i 's|printf("%.1f°C", [$]0 / 1000)|printf("%.1f°C", ($0 / 1000) - 10)|g' "$f"
+# done
+# # airoha SoC 状态 RPC 后端脚本 (luci.airoha_npu)
+# # 插件换过温度变量名（temp_raw -> traw -> temp_raw），sed 失配时不会报错，
+# # 编译照过、只有刷完看到温度没偏移才发现。改插件版本时对着源码核一遍这里。
+# find package/ feeds/ files/ -type f -name "luci.airoha_npu" 2>/dev/null | while read -r f; do
+#   sed -i -e 's|cpu_temp=$((traw / 1000))|cpu_temp=$(( (traw / 1000) - 10 ))|g' \
+#          -e 's|cpu_temp=$((temp_raw / 1000))|cpu_temp=$(( (temp_raw / 1000) - 10 ))|g' "$f"
+# done
+# echo "✅ 温度显示偏移 (-10°C)：CPU/WiFi"
 
 # ---------------------------------------------------------
 # 4.1 自定义概览页面版本显示与超链接 (LuCI Master 架构)
 # ---------------------------------------------------------
 SYS_JS=$(find feeds/ package/ -type f -name "10_system.js" 2>/dev/null | grep -E "status/include/10_system\.js" | head -n 1)
 if [ -n "$SYS_JS" ] && [ -f "$SYS_JS" ]; then
-  BUILD_DATE=$(date +"%Y.%m.%d")
-  sed -i "s|.*_('Firmware Version').*|_('Firmware Version'), E('span', {}, [(L.isObject(boardinfo.release) ? boardinfo.release.description + ' / ' : '') + (luciversion \|\| '') + ' Build ${BUILD_DATE} by ', E('a', { 'href': '###', 'target': '_blank' }, 'Xx')]),|g" "$SYS_JS"
+  BUILD_DATE=$(date +"R%y.%m.%d")
+  sed -i "s|.*_('Firmware Version').*|_('Firmware Version'), E('span', {}, [(L.isObject(boardinfo.release) ? boardinfo.release.description + ' / ' : '') + (luciversion \|\| '') + ' Build ${BUILD_DATE} By ', E('a', { 'href': 'https://github.com/xxxpush/xxwrt', 'target': '_blank' }, 'Xx')]),|g" "$SYS_JS"
   echo "✅ 已向 $SYS_JS 注入编译日期与自定义超链接"
 else
   echo "::warning::未找到 10_system.js，跳过版本信息修改"
